@@ -177,8 +177,8 @@
 						if (dragOverColId === col.id) dragOverColId = null;
 					}}
 					ondrop={(e) => handleDropOnBoard(e, col.id)}
-					class="tactile-card overflow-hidden cursor-pointer border-2"
-					style="border-color: {isDragOver ? 'var(--accent)' : isSelected ? 'var(--text-ink)' : 'transparent'};"
+					class="tactile-card overflow-hidden cursor-pointer"
+					style="box-shadow: {isDragOver ? '0 0 0 2px var(--accent), var(--card-shadow-hover)' : isSelected ? 'var(--card-shadow-hover)' : 'var(--card-shadow)'}; transform: {isDragOver ? 'scale(1.015)' : 'scale(1)'}; transition: transform 0.15s ease, box-shadow 0.15s ease;"
 				>
 					<!-- 2x2 Visual Thumbnail Collage -->
 					<button
@@ -274,8 +274,8 @@
 									draggingItemId = item.id;
 									e.dataTransfer?.setData('text/plain', item.id);
 								}}
-								class="flex items-center justify-between gap-2.5 p-2 rounded-xl border"
-								style="border-color: var(--border); background-color: var(--bg-canvas);"
+								class="flex items-center justify-between gap-2.5 p-2 rounded-xl"
+								style="background-color: var(--bg-subtle);"
 							>
 								<div class="flex items-center gap-2.5 min-w-0">
 									<GripVertical size={14} class="hidden sm:block shrink-0 cursor-grab" style="color: var(--text-muted);" />
@@ -316,8 +316,8 @@
 									draggingItemId = item.id;
 									e.dataTransfer?.setData('text/plain', item.id);
 								}}
-								class="flex items-center justify-between gap-2.5 p-2 rounded-xl border"
-								style="border-color: var(--border); background-color: var(--bg-canvas);"
+								class="flex items-center justify-between gap-2.5 p-2 rounded-xl"
+								style="background-color: var(--bg-subtle);"
 							>
 								<div class="flex items-center gap-2.5 min-w-0">
 									<GripVertical size={14} class="hidden sm:block shrink-0 cursor-grab" style="color: var(--text-muted);" />

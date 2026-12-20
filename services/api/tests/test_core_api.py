@@ -224,3 +224,55 @@ def test_runtime_settings_patch_and_models(client, monkeypatch):
     mdata = models_res.json()
     assert mdata["active_ai_model"] == "qwen3.5:4b"
     assert [m["name"] for m in mdata["ollama_models"]] == ["gemma3:4b", "qwen3.5:4b"]
+
+
+def test_collections_rename_auto_and_related_items(client):
+    i1 = client.post(
+        "/api/items",
+        json={
+            "title": "One-touch passing triangle",
+            "category": "football",
+            "subcategory": "passing_drills",
+            "tags": ["soccer", "passing"],
+            "enqueue_processing": False,
+        },
+    ).json()["item"]
+    i2 = client.post(
+        "/api/items",
+        json={
+            "title": "Wall pass combinations",
+            "category": "football",
+            "subcategory": "passing_drills",
+            "tags": ["passing"],
+            "enqueue_processing": False,
+        },
+    ).json()["item"]
+    client.post(
+        "/api/items",
+        json={
+            "title": "Garlic butter pasta",
+            "category": "recipe",
+            "tags": ["pasta"],
+            "enqueue_processing": False,
+        },
+    )
+
+    # Auto-organize boards by category
+    auto = client.post("/api/collections/auto")
+    assert auto.status_code == 200
+    adata = auto.json()
+    assert adata["created"] == 2
+    fb_col = next(c for c in adata["collections"] if c["name"] == "Football")
+    assert fb_col["item_count"] == 2
+
+    # Inline rename board
+    ren = client.patch(f"/api/collections/{fb_col['id']}", json={"name": "Soccer Drills"})
+    assert ren.status_code == 200
+    assert ren.json()["name"] == "Soccer Drills"
+
+    # Related items (YouTube Up Next rail) ranks same category/subcategory first
+    rel = client.get(f"/api/items/{i1['id']}/related")
+    assert rel.status_code == 200
+    rdata = rel.json()
+    assert len(rdata) >= 1
+    assert rdata[0]["id"] == i2["id"]

@@ -373,7 +373,7 @@ def run_one_job(db: Session) -> bool:
     return True
 
 
-async def worker_loop(stop_event: asyncio.Event, poll_interval: float = 2.0) -> None:
+async def worker_loop(stop_event: asyncio.Event, poll_interval: float = 0.8) -> None:
     """Lightweight background worker loop running inside FastAPI lifespan."""
     with SessionLocal() as db:
         recover_interrupted_jobs(db)

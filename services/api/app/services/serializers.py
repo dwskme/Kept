@@ -46,6 +46,29 @@ def _pick_thumbnail_url(item: Item) -> str | None:
     return None
 
 
+STAGE_PROGRESS = {
+    "capture": 10,
+    "relay_sync": 15,
+    "source_check": 30,
+    "keyframes": 50,
+    "transcription": 70,
+    "extraction": 85,
+}
+
+
+def _compute_progress(item: Item) -> tuple[str | None, int]:
+    status = item.processing_status
+    if status in {"completed", "completed_with_warnings"}:
+        return "done", 100
+    if status == "failed":
+        return "failed", 100
+    if status == "queued":
+        return "queued", 10
+    # running
+    latest_stage = item.events[0].stage if item.events else "source_check"
+    return latest_stage, STAGE_PROGRESS.get(latest_stage, 35)
+
+
 def serialize_item_summary(item: Item) -> ItemSummaryOut:
     knowledge = item.knowledge
     title = (
@@ -54,6 +77,7 @@ def serialize_item_summary(item: Item) -> ItemSummaryOut:
         or item.original_url
         or "Untitled Note"
     )
+    stage, progress = _compute_progress(item)
     return ItemSummaryOut(
         id=item.id,
         platform=item.platform,
@@ -67,6 +91,8 @@ def serialize_item_summary(item: Item) -> ItemSummaryOut:
         source_availability=item.source_availability,
         preservation_mode=item.preservation_mode,
         processing_status=item.processing_status,
+        processing_stage=stage,
+        processing_progress=progress,
         review_status=item.review_status,
         user_status=item.user_status,
         rating=item.rating,

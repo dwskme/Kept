@@ -19,6 +19,7 @@ from app.models.entities import (
     Asset,
     Collection,
     Item,
+    ItemLink,
     KnowledgeCapsule,
     ProcessingEvent,
     ProcessingJob,
@@ -346,6 +347,72 @@ def get_item(item_id: str, db: Session = Depends(get_db)) -> ItemDetailOut:
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
     return serialize_item_detail(db, item)
+
+
+@router.get("/items/{item_id}/related", response_model=list[ItemSummaryOut])
+def get_related_items(
+    item_id: str,
+    limit: int = Query(default=8, ge=1, le=24),
+    db: Session = Depends(get_db),
+) -> list[ItemSummaryOut]:
+    """Return YouTube-style related items ranked by explicit links, category, subcategory, and shared tags."""
+    target = db.get(Item, item_id)
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
+
+    target_cat = target.knowledge.category if target.knowledge else "misc"
+    target_sub = target.knowledge.subcategory if target.knowledge else None
+    target_tags = {t.name for t in target.tags}
+
+    linked_ids: set[str] = set()
+    for lnk in (
+        db.query(ItemLink)
+        .filter((ItemLink.source_item_id == item_id) | (ItemLink.target_item_id == item_id))
+        .all()
+    ):
+        linked_ids.add(lnk.target_item_id if lnk.source_item_id == item_id else lnk.source_item_id)
+
+    candidates = (
+        db.query(Item)
+        .options(
+            joinedload(Item.knowledge),
+            joinedload(Item.tags),
+            joinedload(Item.collections),
+            joinedload(Item.assets),
+        )
+        .filter(Item.id != item_id)
+        .order_by(Item.created_at.desc())
+        .limit(120)
+        .all()
+    )
+
+    scored: list[tuple[int, Item]] = []
+    for cand in candidates:
+        score = 0
+        if cand.id in linked_ids:
+            score += 5
+        cand_cat = cand.knowledge.category if cand.knowledge else "misc"
+        cand_sub = cand.knowledge.subcategory if cand.knowledge else None
+        if cand_cat == target_cat and target_cat != "misc":
+            score += 3
+        if target_sub and cand_sub == target_sub:
+            score += 4
+        shared = len(target_tags & {t.name for t in cand.tags})
+        score += shared * 2
+        if score > 0:
+            scored.append((score, cand))
+
+    scored.sort(key=lambda pair: (pair[0], pair[1].created_at), reverse=True)
+    chosen = [pair[1] for pair in scored[:limit]]
+    if len(chosen) < limit:
+        chosen_ids = {c.id for c in chosen}
+        for cand in candidates:
+            if cand.id not in chosen_ids:
+                chosen.append(cand)
+            if len(chosen) >= limit:
+                break
+
+    return [serialize_item_summary(it) for it in chosen]
 
 
 @router.patch("/items/{item_id}", response_model=ItemDetailOut)

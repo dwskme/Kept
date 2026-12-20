@@ -126,6 +126,8 @@ class ItemSummaryOut(BaseModel):
     source_availability: str
     preservation_mode: str
     processing_status: str
+    processing_stage: str | None = None
+    processing_progress: int = 100
     review_status: str
     user_status: str
     rating: int | None = None
@@ -233,12 +235,19 @@ class CollectionCreateIn(BaseModel):
     color: str | None = None
 
 
+class CollectionUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = None
+    color: str | None = None
+
+
 class CollectionOut(BaseModel):
     id: str
     name: str
     description: str
     color: str | None = None
     item_count: int = 0
+    preview_thumbnails: list[str] = Field(default_factory=list)
     created_at: datetime
 
 

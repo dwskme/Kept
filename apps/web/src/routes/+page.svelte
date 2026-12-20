@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Search, Plus, SlidersHorizontal, AlertTriangle, ExternalLink } from 'lucide-svelte';
+	import { Search, Plus, SlidersHorizontal, ExternalLink } from 'lucide-svelte';
 	import { api, type CategoryBucket, type ItemSummary } from '$lib/api';
 
 	let items = $state<ItemSummary[]>([]);
@@ -62,7 +62,7 @@
 </script>
 
 <div class="space-y-5">
-	<!-- Pinterest/YouTube-style Search & Quick Add Bar -->
+	<!-- Calm Search Bar with Subtle + Button -->
 	<div class="flex items-center gap-2.5">
 		<div
 			class="relative flex-1 flex items-center rounded-full border px-3.5 py-2"
@@ -73,7 +73,7 @@
 				type="search"
 				bind:value={searchQuery}
 				oninput={onSearchInput}
-				placeholder="Search recipes, football drills, outfits, notes..."
+				placeholder="Search recipes, football drills, notes..."
 				class="w-full bg-transparent text-sm outline-none border-none"
 				style="color: var(--text-ink);"
 			/>
@@ -81,9 +81,9 @@
 				type="button"
 				onclick={openCapture}
 				class="ml-2 p-1.5 rounded-full shrink-0 cursor-pointer"
-				style="background-color: var(--accent); color: var(--bg-surface);"
-				title="Add URL or note"
-				aria-label="Add URL or note"
+				style="background-color: var(--accent); color: var(--accent-ink);"
+				title="Save link or note"
+				aria-label="Save link or note"
 			>
 				<Plus size={15} />
 			</button>
@@ -131,7 +131,7 @@
 		</div>
 	{/if}
 
-	<!-- Horizontal Scrollable Category Strip -->
+	<!-- Horizontal Category Strip -->
 	{#if categories.length > 0}
 		<div class="space-y-2">
 			<div class="flex items-center gap-2 overflow-x-auto pb-1">
@@ -184,90 +184,85 @@
 		</div>
 	{/if}
 
-	<!-- Pinterest-Style Visual Masonry Feed -->
+	<!-- Warm Editorial Visual Masonry Feed -->
 	{#if loading}
 		<p class="text-sm py-12 text-center" style="color: var(--text-muted);">Loading feed...</p>
 	{:else if items.length === 0}
 		<div class="surface-card p-10 text-center space-y-3">
-			<p class="text-base font-medium" style="color: var(--text-ink);">Your feed is empty</p>
+			<p class="text-base font-medium" style="color: var(--text-ink);">Nothing saved here yet</p>
 			<p class="text-sm" style="color: var(--text-muted);">
-				Tap the + button in the search bar or share a Reel from your phone to start building your library.
+				Tap + in the search bar or share a link from your phone.
 			</p>
 			<button type="button" class="btn-primary inline-flex items-center gap-1.5" onclick={openCapture}>
 				<Plus size={15} /> Add first item
 			</button>
 		</div>
 	{:else}
-		<div class="columns-1 sm:columns-2 lg:columns-3 xl:columns-4 gap-4">
+		<div class="columns-2 sm:columns-2 lg:columns-3 xl:columns-4 gap-3.5 sm:gap-4">
 			{#each items as item}
 				{@const isVertical = item.platform === 'instagram' || item.platform === 'tiktok'}
-				<a
-					href="/items/{item.id}"
-					class="break-inside-avoid mb-4 block rounded-xl overflow-hidden border hover:border-[var(--accent)]"
-					style="background-color: var(--bg-surface); border-color: var(--border); text-decoration: none; color: inherit;"
+				{@const canOpenSource = Boolean(item.original_url) && (item.source_availability === 'available' || item.source_availability === 'not_checked')}
+				<div
+					class="break-inside-avoid mb-3.5 sm:mb-4 relative group rounded-2xl overflow-hidden border"
+					style="background-color: var(--bg-surface); border-color: var(--border);"
 				>
-					{#if item.thumbnail_url}
-						<div class="relative w-full overflow-hidden" style="background-color: var(--bg-subtle);">
-							<img
-								src={item.thumbnail_url}
-								alt={item.title}
-								class="w-full object-cover {isVertical ? 'aspect-[4/5]' : 'aspect-video'}"
-								loading="lazy"
-							/>
-							<span
-								class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
-								style="background-color: var(--overlay-scrim); color: var(--overlay-ink);"
-							>
-								{item.category}{item.subcategory ? ` · ${item.subcategory}` : ''}
-							</span>
-						</div>
-					{:else}
-						<div class="px-4 pt-3.5 pb-1 flex items-center justify-between text-xs" style="color: var(--text-muted);">
-							<span class="font-medium" style="color: var(--accent);">
-								{item.category}{item.subcategory ? ` · ${item.subcategory}` : ''}
-							</span>
-							<span>{item.platform}</span>
-						</div>
+					{#if canOpenSource}
+						<a
+							href={item.original_url}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="absolute top-2.5 right-2.5 z-10 p-1.5 rounded-full"
+							style="background-color: var(--overlay-scrim); color: var(--overlay-ink);"
+							title="Open original source"
+							aria-label="Open original source"
+						>
+							<ExternalLink size={13} />
+						</a>
 					{/if}
 
-					<div class="p-3.5 space-y-1.5">
-						<h2 class="text-sm font-semibold leading-snug break-words" style="color: var(--text-ink); min-width: 0;">
-							{item.title}
-						</h2>
-
-						{#if !item.thumbnail_url && item.summary}
-							<p class="text-xs line-clamp-3" style="color: var(--text-muted);">
-								{item.summary}
-							</p>
-						{/if}
-
-						<div class="flex items-center justify-between gap-2 pt-1 text-xs" style="color: var(--text-muted);">
-							<span class="truncate">
-								{item.creator_handle || item.platform}
-							</span>
-							{#if item.source_availability !== 'available' && item.source_availability !== 'not_checked'}
-								<span class="inline-flex items-center gap-1 shrink-0" style="color: var(--warning);">
-									<AlertTriangle size={12} /> {item.source_availability}
+					<a
+						href="/items/{item.id}"
+						class="block"
+						style="text-decoration: none; color: inherit;"
+					>
+						{#if item.thumbnail_url}
+							<div class="relative w-full overflow-hidden" style="background-color: var(--bg-subtle);">
+								<img
+									src={item.thumbnail_url}
+									alt={item.title}
+									class="w-full object-cover {isVertical ? 'aspect-[4/5]' : 'aspect-video'}"
+									loading="lazy"
+								/>
+								<span
+									class="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-xs font-medium"
+									style="background-color: var(--overlay-scrim); color: var(--overlay-ink);"
+								>
+									{item.category}
 								</span>
-							{:else if item.original_url}
-								<ExternalLink size={12} class="shrink-0" />
-							{/if}
-						</div>
-
-						{#if item.tags.length > 0}
-							<div class="flex flex-wrap gap-1 pt-0.5">
-								{#each item.tags.slice(0, 3) as tag}
-									<span
-										class="px-2 py-0.5 rounded text-xs"
-										style="background-color: var(--bg-subtle); color: var(--text-muted);"
-									>
-										#{tag}
-									</span>
-								{/each}
+							</div>
+						{:else}
+							<div class="px-3.5 pt-3.5 pb-1 flex items-center justify-between text-xs">
+								<span class="font-medium" style="color: var(--accent);">
+									{item.category}{item.subcategory ? ` / ${item.subcategory}` : ''}
+								</span>
 							</div>
 						{/if}
-					</div>
-				</a>
+
+						<div class="p-3.5 space-y-1">
+							<h2 class="text-sm font-medium leading-snug break-words line-clamp-2" style="color: var(--text-ink); min-width: 0;">
+								{item.title}
+							</h2>
+							{#if !item.thumbnail_url && item.summary}
+								<p class="text-xs line-clamp-2" style="color: var(--text-muted);">
+									{item.summary}
+								</p>
+							{/if}
+							<p class="text-xs truncate" style="color: var(--text-muted);">
+								{item.creator_handle || item.platform}
+							</p>
+						</div>
+					</a>
+				</div>
 			{/each}
 		</div>
 	{/if}

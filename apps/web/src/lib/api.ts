@@ -203,9 +203,26 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 	return res.json() as Promise<T>;
 }
 
+export interface ModelsResponse {
+	active_ai_provider: string;
+	active_ai_model: string;
+	active_stt_provider: string;
+	active_stt_model: string;
+	ollama_models: { name: string; size_bytes: number }[];
+	ai_providers: string[];
+	stt_providers: string[];
+}
+
 export const api = {
 	health: () => request<{ status: string; ai_provider: string; ai_model: string }>('/api/health'),
 	settings: () => request<Record<string, unknown>>('/api/settings'),
+	updateSettings: (payload: Record<string, string | null>) =>
+		request<Record<string, unknown>>('/api/settings', {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	models: () => request<ModelsResponse>('/api/models'),
 	listItems: (params: Record<string, string | undefined> = {}) => {
 		const sp = new URLSearchParams();
 		for (const [k, v] of Object.entries(params)) {

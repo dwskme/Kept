@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes import collections, export, graph, items
 from app.core.config import settings
 from app.db.base import Base
 from app.db.fts import ensure_fts_table
@@ -41,3 +42,9 @@ def health() -> dict:
         "ai_provider": settings.ai_provider,
         "stt_provider": settings.stt_provider,
     }
+
+
+app.include_router(items.router)
+app.include_router(collections.router)
+app.include_router(graph.router)
+app.include_router(export.router)

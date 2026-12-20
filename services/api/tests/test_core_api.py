@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import io
+import zipfile
+
+
+def test_health(client):
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+
+def test_capture_normalize_and_dedupe(client):
+    r1 = client.post(
+        "/api/items",
+        json={
+            "url": "https://www.instagram.com/reel/ABC123xyz/?igsh=tracking123&utm_source=ig",
+            "title": "One-touch passing triangle drill",
+            "category": "football",
+            "subcategory": "passing_drills",
+            "tags": ["soccer", "first_touch"],
+            "enqueue_processing": False,
+        },
+    )
+    assert r1.status_code == 201
+    d1 = r1.json()
+    assert d1["duplicate_of_id"] is None
+    assert d1["item"]["platform"] == "instagram"
+    assert d1["item"]["platform_item_id"] == "ABC123xyz"
+    assert "igsh=tracking123" in d1["item"]["original_url"]
+    assert "igsh" not in d1["item"]["normalized_url"]
+
+    # Same reel with different tracking params -> flagged as duplicate without losing original URL
+    r2 = client.post(
+        "/api/items",
+        json={
+            "url": "https://instagram.com/reels/ABC123xyz/?utm_medium=copy_link",
+            "enqueue_processing": False,
+        },
+    )
+    assert r2.status_code == 201
+    assert r2.json()["duplicate_of_id"] == d1["item"]["id"]
+
+
+def test_fts5_search_and_filters(client):
+    r1 = client.post(
+        "/api/items",
+        json={
+            "title": "Creamy Garlic Pasta",
+            "category": "recipe",
+            "subcategory": "quick_meal",
+            "personal_notes": "Use freshly grated parmesan and pasta water.",
+            "tags": ["pasta", "dinner"],
+            "enqueue_processing": False,
+        },
+    )
+    assert r1.status_code == 201
+    pasta_id = r1.json()["item"]["id"]
+
+    r2 = client.post(
+        "/api/items",
+        json={
+            "title": "Driven Low Shot Technique",
+            "category": "football",
+            "subcategory": "shooting",
+            "personal_notes": "Lock ankle, plant foot beside ball.",
+            "tags": ["shooting", "drills"],
+            "enqueue_processing": False,
+        },
+    )
+    assert r2.status_code == 201
+
+    # Full-text search matches personal notes & title
+    res = client.get("/api/items", params={"q": "parmesan"})
+    assert res.status_code == 200
+    assert [it["id"] for it in res.json()] == [pasta_id]
+
+    # Dynamic category + subcategory filter
+    cats = client.get("/api/categories").json()["categories"]
+    cat_names = {c["name"] for c in cats}
+    assert {"recipe", "football"}.issubset(cat_names)
+
+    fb = client.get("/api/items", params={"category": "football", "subcategory": "shooting"}).json()
+    assert len(fb) == 1
+    assert fb[0]["title"] == "Driven Low Shot Technique"
+
+
+def test_asset_upload_graph_and_obsidian_export(client):
+    i1 = client.post(
+        "/api/items",
+        json={
+            "title": "Passing Drill 1",
+            "category": "football",
+            "subcategory": "passing_drills",
+            "tags": ["football", "passing"],
+            "enqueue_processing": False,
+        },
+    ).json()["item"]
+
+    i2 = client.post(
+        "/api/items",
+        json={
+            "title": "Shooting Progression",
+            "category": "football",
+            "subcategory": "shooting",
+            "tags": ["football"],
+            "enqueue_processing": False,
+        },
+    ).json()["item"]
+
+    # Upload a keyframe screenshot
+    up = client.post(
+        f"/api/items/{i1['id']}/assets",
+        files={"file": ("drill.png", b"\x89PNG\r\n\x1a\nfakeimagebytes", "image/png")},
+        data={"asset_type": "keyframe", "caption": "Body angle on reception"},
+    )
+    assert up.status_code == 201
+    asset_url = up.json()["url"]
+    assert client.get(asset_url).status_code == 200
+
+    # Link items in knowledge graph
+    lnk = client.post(
+        "/api/links",
+        json={
+            "source_item_id": i1["id"],
+            "target_item_id": i2["id"],
+            "relation_type": "builds_on",
+            "note": "Progress from passing triangle to finishing",
+        },
+    )
+    assert lnk.status_code == 201
+
+    graph = client.get("/api/graph").json()
+    node_types = {n["node_type"] for n in graph["nodes"]}
+    assert {"item", "category", "subcategory", "tag"}.issubset(node_types)
+    assert any(e["edge_type"] == "builds_on" for e in graph["edges"])
+
+    # Obsidian Markdown preview + ZIP vault export
+    md = client.get(f"/api/items/{i1['id']}/markdown").text
+    assert "[[Category/football]]" in md
+    assert "[[Category/football/passing_drills]]" in md
+    assert "builds_on" in md
+
+    zres = client.get("/api/export/obsidian")
+    assert zres.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(zres.content)) as zf:
+        names = zf.namelist()
+        assert "Home.md" in names
+        assert "Category/football.md" in names
+        assert any(n.startswith("Items/") and n.endswith(".md") for n in names)
+        assert any(n.startswith("assets/") for n in names)

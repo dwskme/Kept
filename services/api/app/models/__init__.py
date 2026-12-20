@@ -9,6 +9,7 @@ from app.models.entities import (
     ProcessingJob,
     Tag,
     Transcript,
+    User,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "ProcessingJob",
     "Tag",
     "Transcript",
+    "User",
 ]

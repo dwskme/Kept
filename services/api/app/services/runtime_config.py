@@ -13,6 +13,7 @@ ALLOWLISTED_KEYS = {
     "stt_provider",
     "stt_model",
     "master_prompt_notes",
+    "allow_signup",
 }
 
 

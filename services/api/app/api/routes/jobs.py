@@ -3,25 +3,31 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.security import verify_auth_token
+from app.core.auth import get_current_user, require_admin
 from app.db.session import get_db
-from app.models.entities import Item, ProcessingJob
+from app.models.entities import Item, ProcessingJob, User
 from app.schemas.api import ProcessingJobOut
 from app.services.serializers import serialize_item_summary
 from app.workers.job_worker import run_one_job
 from app.workers.relay_poller import sync_relay_once
 from app.workers.telegram_poller import poll_telegram_once
 
-router = APIRouter(prefix="/api", tags=["jobs"], dependencies=[Depends(verify_auth_token)])
+router = APIRouter(prefix="/api", tags=["jobs"])
 
 
 @router.get("/jobs", response_model=list[ProcessingJobOut])
 def list_jobs(
     status_filter: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ProcessingJobOut]:
-    query = db.query(ProcessingJob).order_by(ProcessingJob.created_at.desc())
+    query = (
+        db.query(ProcessingJob)
+        .join(Item, ProcessingJob.item_id == Item.id)
+        .filter(Item.owner_id == current_user.id)
+        .order_by(ProcessingJob.created_at.desc())
+    )
     if status_filter:
         query = query.filter(ProcessingJob.status == status_filter)
     jobs = query.limit(limit).all()
@@ -45,8 +51,11 @@ def list_jobs(
 
 
 @router.get("/inbox")
-def get_inbox(db: Session = Depends(get_db)) -> dict:
-    """Return items needing attention: queued/running, failed, unavailable source, or needs_review."""
+def get_inbox(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return current user's items needing attention: queued/running, failed, unavailable source, or needs_review."""
     items = (
         db.query(Item)
         .options(
@@ -56,9 +65,12 @@ def get_inbox(db: Session = Depends(get_db)) -> dict:
             joinedload(Item.assets),
         )
         .filter(
-            (Item.processing_status.in_(["queued", "running", "failed", "completed_with_warnings"]))
-            | (Item.review_status == "needs_review")
-            | (Item.source_availability.notin_(["available", "not_checked"]))
+            Item.owner_id == current_user.id,
+            (
+                (Item.processing_status.in_(["queued", "running", "failed", "completed_with_warnings"]))
+                | (Item.review_status == "needs_review")
+                | (Item.source_availability.notin_(["available", "not_checked"]))
+            ),
         )
         .order_by(Item.updated_at.desc())
         .limit(100)
@@ -77,11 +89,15 @@ def get_inbox(db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/items/{item_id}/process", response_model=ProcessingJobOut, status_code=status.HTTP_201_CREATED)
-def enqueue_item_processing(item_id: str, db: Session = Depends(get_db)) -> ProcessingJobOut:
-    item = db.get(Item, item_id)
+def enqueue_item_processing(
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProcessingJobOut:
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
-    job = ProcessingJob(item_id=item.id, job_type="full_pipeline", status="queued")
+    job = ProcessingJob(owner_id=current_user.id, item_id=item.id, job_type="full_pipeline", status="queued")
     item.processing_status = "queued"
     db.add(job)
     db.commit()
@@ -103,8 +119,17 @@ def enqueue_item_processing(item_id: str, db: Session = Depends(get_db)) -> Proc
 
 
 @router.post("/jobs/{job_id}/retry", response_model=ProcessingJobOut)
-def retry_job(job_id: str, db: Session = Depends(get_db)) -> ProcessingJobOut:
-    job = db.get(ProcessingJob, job_id)
+def retry_job(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProcessingJobOut:
+    job = (
+        db.query(ProcessingJob)
+        .join(Item, ProcessingJob.item_id == Item.id)
+        .filter(ProcessingJob.id == job_id, Item.owner_id == current_user.id)
+        .first()
+    )
     if not job:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
     job.status = "queued"
@@ -135,21 +160,30 @@ def retry_job(job_id: str, db: Session = Depends(get_db)) -> ProcessingJobOut:
 
 
 @router.post("/jobs/run-next")
-def trigger_run_next(db: Session = Depends(get_db)) -> dict:
+def trigger_run_next(
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
     """Process one queued job synchronously (useful for dev/testing/manual flush)."""
     processed = run_one_job(db)
     return {"processed": processed}
 
 
 @router.post("/relay/sync")
-def trigger_relay_sync(db: Session = Depends(get_db)) -> dict:
+def trigger_relay_sync(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
     """Pull pending captures from the configured Cloudflare Worker relay on demand."""
     ingested = sync_relay_once(db)
     return {"ingested": ingested}
 
 
 @router.post("/telegram/sync")
-def trigger_telegram_sync(db: Session = Depends(get_db)) -> dict:
+def trigger_telegram_sync(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
     """Poll the configured private Telegram Bot for shared links and notes."""
     ingested = poll_telegram_once(db)
     return {"ingested": ingested}

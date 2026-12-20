@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.routes.items import capture_or_merge_item
 from app.core.config import settings
+from app.models.entities import User
 from app.schemas.api import CaptureItemIn
 
 logger = logging.getLogger("kept.telegram")
@@ -54,6 +55,9 @@ def poll_telegram_once(
         logger.warning("Telegram poll failed: %s", exc)
         return 0
 
+    admin = db.query(User).filter(User.role == "admin").order_by(User.created_at.asc()).first()
+    owner_id = admin.id if admin else None
+
     ingested = 0
     max_update_id = offset - 1
 
@@ -93,6 +97,7 @@ def poll_telegram_once(
                 import_method="telegram",
                 enqueue_processing=True,
             ),
+            owner_id=owner_id,
         )
         ingested += 1
 

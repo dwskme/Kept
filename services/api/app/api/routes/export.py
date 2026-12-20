@@ -3,17 +3,21 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.security import verify_auth_token
+from app.core.auth import get_current_user
 from app.db.session import get_db
-from app.models.entities import Collection, Item
+from app.models.entities import Collection, Item, User
 from app.services.export_obsidian import build_obsidian_vault_zip, render_item_markdown
 
-router = APIRouter(prefix="/api", tags=["export"], dependencies=[Depends(verify_auth_token)])
+router = APIRouter(prefix="/api", tags=["export"])
 
 
 @router.get("/items/{item_id}/markdown")
-def export_item_markdown(item_id: str, db: Session = Depends(get_db)) -> Response:
-    item = db.get(Item, item_id)
+def export_item_markdown(
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
     md = render_item_markdown(db, item)
@@ -24,14 +28,19 @@ def export_item_markdown(item_id: str, db: Session = Depends(get_db)) -> Respons
 def export_obsidian_vault(
     item_id: str | None = Query(default=None),
     collection_id: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    query = db.query(Item).options(
-        joinedload(Item.knowledge),
-        joinedload(Item.tags),
-        joinedload(Item.collections),
-        joinedload(Item.assets),
-        joinedload(Item.transcript),
+    query = (
+        db.query(Item)
+        .filter(Item.owner_id == current_user.id)
+        .options(
+            joinedload(Item.knowledge),
+            joinedload(Item.tags),
+            joinedload(Item.collections),
+            joinedload(Item.assets),
+            joinedload(Item.transcript),
+        )
     )
     if item_id:
         items = query.filter(Item.id == item_id).all()
@@ -39,7 +48,11 @@ def export_obsidian_vault(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
         filename = f"kept-item-{item_id[:8]}-obsidian.zip"
     elif collection_id:
-        col = db.get(Collection, collection_id)
+        col = (
+            db.query(Collection)
+            .filter(Collection.id == collection_id, Collection.owner_id == current_user.id)
+            .first()
+        )
         if not col:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
         items = query.filter(Item.collections.any(Collection.id == collection_id)).all()

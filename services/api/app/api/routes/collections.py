@@ -3,13 +3,13 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.security import verify_auth_token
+from app.core.auth import get_current_user
 from app.db.session import get_db
-from app.models.entities import Collection, Item
+from app.models.entities import Collection, Item, User
 from app.schemas.api import CollectionCreateIn, CollectionOut, CollectionUpdateIn
 from app.services.serializers import _pick_thumbnail_url
 
-router = APIRouter(prefix="/api/collections", tags=["collections"], dependencies=[Depends(verify_auth_token)])
+router = APIRouter(prefix="/api/collections", tags=["collections"])
 
 
 def _serialize_collection(col: Collection) -> CollectionOut:
@@ -32,9 +32,13 @@ def _serialize_collection(col: Collection) -> CollectionOut:
 
 
 @router.get("", response_model=list[CollectionOut])
-def list_collections(db: Session = Depends(get_db)) -> list[CollectionOut]:
+def list_collections(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[CollectionOut]:
     cols = (
         db.query(Collection)
+        .filter(Collection.owner_id == current_user.id)
         .options(joinedload(Collection.items).joinedload(Item.assets))
         .order_by(Collection.name)
         .all()
@@ -43,11 +47,24 @@ def list_collections(db: Session = Depends(get_db)) -> list[CollectionOut]:
 
 
 @router.post("", response_model=CollectionOut, status_code=status.HTTP_201_CREATED)
-def create_collection(payload: CollectionCreateIn, db: Session = Depends(get_db)) -> CollectionOut:
-    existing = db.query(Collection).filter(Collection.name == payload.name.strip()).first()
+def create_collection(
+    payload: CollectionCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CollectionOut:
+    existing = (
+        db.query(Collection)
+        .filter(Collection.owner_id == current_user.id, Collection.name == payload.name.strip())
+        .first()
+    )
     if existing:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Collection already exists")
-    col = Collection(name=payload.name.strip(), description=payload.description, color=payload.color)
+    col = Collection(
+        owner_id=current_user.id,
+        name=payload.name.strip(),
+        description=payload.description,
+        color=payload.color,
+    )
     db.add(col)
     db.commit()
     db.refresh(col)
@@ -56,14 +73,25 @@ def create_collection(payload: CollectionCreateIn, db: Session = Depends(get_db)
 
 @router.patch("/{collection_id}", response_model=CollectionOut)
 def update_collection(
-    collection_id: str, payload: CollectionUpdateIn, db: Session = Depends(get_db)
+    collection_id: str,
+    payload: CollectionUpdateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> CollectionOut:
-    col = db.get(Collection, collection_id)
+    col = db.query(Collection).filter(Collection.id == collection_id, Collection.owner_id == current_user.id).first()
     if not col:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
     if payload.name is not None:
         cleaned = payload.name.strip()
-        conflict = db.query(Collection).filter(Collection.name == cleaned, Collection.id != collection_id).first()
+        conflict = (
+            db.query(Collection)
+            .filter(
+                Collection.owner_id == current_user.id,
+                Collection.name == cleaned,
+                Collection.id != collection_id,
+            )
+            .first()
+        )
         if conflict:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Collection name already exists")
         col.name = cleaned
@@ -77,14 +105,21 @@ def update_collection(
 
 
 @router.post("/auto")
-def auto_organize_collections(db: Session = Depends(get_db)) -> dict:
-    """Auto-create boards from non-misc categories and group matching items into them."""
+def auto_organize_collections(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Auto-create boards from non-misc categories for the current user and group their items."""
     items = (
         db.query(Item)
+        .filter(Item.owner_id == current_user.id)
         .options(joinedload(Item.knowledge), joinedload(Item.collections), joinedload(Item.assets))
         .all()
     )
-    existing_cols = {c.name.lower(): c for c in db.query(Collection).all()}
+    existing_cols = {
+        c.name.lower(): c
+        for c in db.query(Collection).filter(Collection.owner_id == current_user.id).all()
+    }
     created = 0
     updated = 0
 
@@ -95,7 +130,11 @@ def auto_organize_collections(db: Session = Depends(get_db)) -> dict:
         board_name = cat.replace("_", " ").title()
         col = existing_cols.get(board_name.lower())
         if not col:
-            col = Collection(name=board_name, description=f"Auto-organized {board_name} saves")
+            col = Collection(
+                owner_id=current_user.id,
+                name=board_name,
+                description=f"Auto-organized {board_name} saves",
+            )
             db.add(col)
             db.flush()
             existing_cols[board_name.lower()] = col
@@ -107,6 +146,7 @@ def auto_organize_collections(db: Session = Depends(get_db)) -> dict:
     db.commit()
     all_cols = (
         db.query(Collection)
+        .filter(Collection.owner_id == current_user.id)
         .options(joinedload(Collection.items).joinedload(Item.assets))
         .order_by(Collection.name)
         .all()
@@ -119,9 +159,14 @@ def auto_organize_collections(db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/{collection_id}/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def add_item_to_collection(collection_id: str, item_id: str, db: Session = Depends(get_db)) -> None:
-    col = db.get(Collection, collection_id)
-    item = db.get(Item, item_id)
+def add_item_to_collection(
+    collection_id: str,
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    col = db.query(Collection).filter(Collection.id == collection_id, Collection.owner_id == current_user.id).first()
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not col or not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection or item not found")
     if item not in col.items:
@@ -130,9 +175,14 @@ def add_item_to_collection(collection_id: str, item_id: str, db: Session = Depen
 
 
 @router.delete("/{collection_id}/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def remove_item_from_collection(collection_id: str, item_id: str, db: Session = Depends(get_db)) -> None:
-    col = db.get(Collection, collection_id)
-    item = db.get(Item, item_id)
+def remove_item_from_collection(
+    collection_id: str,
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    col = db.query(Collection).filter(Collection.id == collection_id, Collection.owner_id == current_user.id).first()
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not col or not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection or item not found")
     if item in col.items:
@@ -141,8 +191,12 @@ def remove_item_from_collection(collection_id: str, item_id: str, db: Session = 
 
 
 @router.delete("/{collection_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_collection(collection_id: str, db: Session = Depends(get_db)) -> None:
-    col = db.get(Collection, collection_id)
+def delete_collection(
+    collection_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    col = db.query(Collection).filter(Collection.id == collection_id, Collection.owner_id == current_user.id).first()
     if not col:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found")
     db.delete(col)

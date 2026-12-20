@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.api.routes.items import capture_or_merge_item
 from app.core.config import settings
+from app.models.entities import User
 from app.schemas.api import CaptureItemIn
 
 logger = logging.getLogger("kept.relay")
@@ -32,6 +33,9 @@ def sync_relay_once(
         logger.warning("Relay poll failed: %s", exc)
         return 0
 
+    admin = db.query(User).filter(User.role == "admin").order_by(User.created_at.asc()).first()
+    owner_id = admin.id if admin else None
+
     ingested = 0
     for entry in pending:
         if not isinstance(entry, dict):
@@ -55,6 +59,7 @@ def sync_relay_once(
                 import_method="relay",
                 enqueue_processing=True,
             ),
+            owner_id=owner_id,
         )
 
         if relay_id:

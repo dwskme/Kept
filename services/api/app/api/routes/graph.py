@@ -3,20 +3,24 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.security import verify_auth_token
+from app.core.auth import get_current_user
 from app.db.session import get_db
-from app.models.entities import Item, ItemLink
+from app.models.entities import Item, ItemLink, User
 from app.schemas.api import GraphEdge, GraphNode, GraphResponse, ItemLinkCreateIn, ItemLinkOut
 
-router = APIRouter(prefix="/api", tags=["graph"], dependencies=[Depends(verify_auth_token)])
+router = APIRouter(prefix="/api", tags=["graph"])
 
 
 @router.post("/links", response_model=ItemLinkOut, status_code=status.HTTP_201_CREATED)
-def create_link(payload: ItemLinkCreateIn, db: Session = Depends(get_db)) -> ItemLinkOut:
+def create_link(
+    payload: ItemLinkCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ItemLinkOut:
     if payload.source_item_id == payload.target_item_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot link an item to itself")
-    src = db.get(Item, payload.source_item_id)
-    tgt = db.get(Item, payload.target_item_id)
+    src = db.query(Item).filter(Item.id == payload.source_item_id, Item.owner_id == current_user.id).first()
+    tgt = db.query(Item).filter(Item.id == payload.target_item_id, Item.owner_id == current_user.id).first()
     if not src or not tgt:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source or target item not found")
 
@@ -61,9 +65,16 @@ def create_link(payload: ItemLinkCreateIn, db: Session = Depends(get_db)) -> Ite
 
 
 @router.delete("/links/{link_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_link(link_id: str, db: Session = Depends(get_db)) -> None:
+def delete_link(
+    link_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
     link = db.get(ItemLink, link_id)
     if not link:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Link not found")
+    src = db.query(Item).filter(Item.id == link.source_item_id, Item.owner_id == current_user.id).first()
+    if not src:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Link not found")
     db.delete(link)
     db.commit()
@@ -73,11 +84,13 @@ def delete_link(link_id: str, db: Session = Depends(get_db)) -> None:
 def get_knowledge_graph(
     include_tags: bool = Query(default=True),
     category: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> GraphResponse:
-    """Return an Obsidian-style interconnected knowledge graph of items, categories, subcategories, and tags."""
+    """Return an Obsidian-style interconnected knowledge graph scoped strictly to the current user."""
     items = (
         db.query(Item)
+        .filter(Item.owner_id == current_user.id)
         .options(joinedload(Item.knowledge), joinedload(Item.tags))
         .all()
     )

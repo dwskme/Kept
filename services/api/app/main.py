@@ -9,16 +9,18 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.routes import collections, export, graph, items, jobs
+from app.api.routes import auth, collections, export, graph, items, jobs
+from app.core.auth import get_current_user, require_admin
 from app.core.config import REPO_ROOT, settings
-from app.core.security import verify_auth_token
 from app.db.base import Base
 from app.db.fts import ensure_fts_table
 from app.db.session import engine, get_db
+from app.models.entities import User
 from app.services.prompts import DEFAULT_MASTER_PROMPT
 from app.services.runtime_config import (
     get_effective_ai_config,
     get_effective_stt_config,
+    get_runtime_overrides,
     list_available_ollama_models,
     update_runtime_overrides,
 )
@@ -82,10 +84,14 @@ class RuntimeSettingsPatch(BaseModel):
     stt_provider: str | None = None
     stt_model: str | None = None
     master_prompt_notes: str | None = None
+    allow_signup: str | None = None
 
 
-@app.get("/api/settings", dependencies=[Depends(verify_auth_token)])
-def get_runtime_settings(db: Session = Depends(get_db)) -> dict:
+@app.get("/api/settings")
+def get_runtime_settings(
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
     asset_bytes = 0
     if settings.asset_root.exists():
         for p in settings.asset_root.rglob("*"):
@@ -93,6 +99,7 @@ def get_runtime_settings(db: Session = Depends(get_db)) -> dict:
                 asset_bytes += p.stat().st_size
     ai_cfg = get_effective_ai_config(db)
     stt_cfg = get_effective_stt_config(db)
+    overrides = get_runtime_overrides(db)
     return {
         "app_env": settings.app_env,
         "ai_provider": ai_cfg["ai_provider"],
@@ -101,6 +108,7 @@ def get_runtime_settings(db: Session = Depends(get_db)) -> dict:
         "default_master_prompt": DEFAULT_MASTER_PROMPT,
         "stt_provider": stt_cfg["stt_provider"],
         "stt_model": stt_cfg["stt_model"],
+        "allow_signup": overrides.get("allow_signup", "false").lower() == "true",
         "max_frames_per_item": settings.max_frames_per_item,
         "max_video_seconds": settings.max_video_seconds,
         "max_upload_mb": settings.max_upload_mb,
@@ -110,14 +118,21 @@ def get_runtime_settings(db: Session = Depends(get_db)) -> dict:
     }
 
 
-@app.patch("/api/settings", dependencies=[Depends(verify_auth_token)])
-def patch_runtime_settings(payload: RuntimeSettingsPatch, db: Session = Depends(get_db)) -> dict:
+@app.patch("/api/settings")
+def patch_runtime_settings(
+    payload: RuntimeSettingsPatch,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
     update_runtime_overrides(db, payload.model_dump(exclude_none=False))
-    return get_runtime_settings(db)
+    return get_runtime_settings(_admin, db)
 
 
-@app.get("/api/models", dependencies=[Depends(verify_auth_token)])
-def list_models(db: Session = Depends(get_db)) -> dict:
+@app.get("/api/models")
+def list_models(
+    _current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
     ai_cfg = get_effective_ai_config(db)
     stt_cfg = get_effective_stt_config(db)
     return {
@@ -131,6 +146,7 @@ def list_models(db: Session = Depends(get_db)) -> dict:
     }
 
 
+app.include_router(auth.router)
 app.include_router(items.router)
 app.include_router(collections.router)
 app.include_router(graph.router)

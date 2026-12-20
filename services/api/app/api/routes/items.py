@@ -11,8 +11,9 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.auth import get_current_user
 from app.core.config import settings
-from app.core.security import resolve_safe_asset_path, verify_auth_token
+from app.core.security import resolve_safe_asset_path
 from app.db.fts import search_fts_ids, sync_item_fts
 from app.db.session import get_db
 from app.models.entities import (
@@ -25,6 +26,7 @@ from app.models.entities import (
     ProcessingJob,
     Tag,
     Transcript,
+    User,
 )
 from app.schemas.api import (
     AssetOut,
@@ -41,7 +43,7 @@ from app.services.ai_provider import MockAIProvider
 from app.services.serializers import serialize_item_detail, serialize_item_summary
 from app.services.url_utils import normalize_url
 
-router = APIRouter(prefix="/api", tags=["items"], dependencies=[Depends(verify_auth_token)])
+router = APIRouter(prefix="/api", tags=["items"])
 
 ALLOWED_UPLOAD_PREFIXES = ("image/", "video/", "audio/", "text/plain")
 
@@ -51,7 +53,7 @@ def _normalize_slug(value: str) -> str:
     return cleaned.strip("_") or "misc"
 
 
-def _get_or_create_tags(db: Session, tag_names: list[str]) -> list[Tag]:
+def _get_or_create_tags(db: Session, owner_id: str | None, tag_names: list[str]) -> list[Tag]:
     tags: list[Tag] = []
     seen: set[str] = set()
     for raw in tag_names:
@@ -59,17 +61,17 @@ def _get_or_create_tags(db: Session, tag_names: list[str]) -> list[Tag]:
         if not name or name in seen:
             continue
         seen.add(name)
-        tag = db.query(Tag).filter(Tag.name == name).first()
+        tag = db.query(Tag).filter(Tag.owner_id == owner_id, Tag.name == name).first()
         if not tag:
-            tag = Tag(name=name)
+            tag = Tag(owner_id=owner_id, name=name)
             db.add(tag)
             db.flush()
         tags.append(tag)
     return tags
 
 
-def capture_or_merge_item(db: Session, payload: CaptureItemIn) -> CaptureItemResult:
-    """Create a new item or merge new notes/tags into an existing duplicate without creating a second row."""
+def capture_or_merge_item(db: Session, payload: CaptureItemIn, owner_id: str | None = None) -> CaptureItemResult:
+    """Create a new item or merge new notes/tags into an existing duplicate scoped to owner_id."""
     if not payload.url and not payload.title and not payload.personal_notes.strip() and not payload.caption:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -93,16 +95,24 @@ def capture_or_merge_item(db: Session, payload: CaptureItemIn) -> CaptureItemRes
         if platform_item_id:
             existing = (
                 db.query(Item)
-                .filter(Item.platform == platform, Item.platform_item_id == platform_item_id)
+                .filter(
+                    Item.owner_id == owner_id,
+                    Item.platform == platform,
+                    Item.platform_item_id == platform_item_id,
+                )
                 .first()
             )
         if not existing:
-            existing = db.query(Item).filter(Item.normalized_url == normalized_url).first()
+            existing = (
+                db.query(Item)
+                .filter(Item.owner_id == owner_id, Item.normalized_url == normalized_url)
+                .first()
+            )
         if existing:
             merged_parts: list[str] = []
             if payload.tags:
                 existing_names = {t.name for t in existing.tags}
-                new_tags = _get_or_create_tags(db, payload.tags)
+                new_tags = _get_or_create_tags(db, owner_id, payload.tags)
                 added = []
                 for t in new_tags:
                     if t.name not in existing_names:
@@ -121,7 +131,11 @@ def capture_or_merge_item(db: Session, payload: CaptureItemIn) -> CaptureItemRes
                 merged_parts.append("notes")
             if payload.collection_ids:
                 existing_col_ids = {c.id for c in existing.collections}
-                extra_cols = db.query(Collection).filter(Collection.id.in_(payload.collection_ids)).all()
+                extra_cols = (
+                    db.query(Collection)
+                    .filter(Collection.owner_id == owner_id, Collection.id.in_(payload.collection_ids))
+                    .all()
+                )
                 for c in extra_cols:
                     if c.id not in existing_col_ids:
                         existing.collections.append(c)
@@ -144,6 +158,7 @@ def capture_or_merge_item(db: Session, payload: CaptureItemIn) -> CaptureItemRes
             )
 
     item = Item(
+        owner_id=owner_id,
         platform=platform,
         original_url=original_url,
         normalized_url=normalized_url,
@@ -170,10 +185,14 @@ def capture_or_merge_item(db: Session, payload: CaptureItemIn) -> CaptureItemRes
     db.add(capsule)
 
     if payload.tags:
-        item.tags = _get_or_create_tags(db, payload.tags)
+        item.tags = _get_or_create_tags(db, owner_id, payload.tags)
 
     if payload.collection_ids:
-        cols = db.query(Collection).filter(Collection.id.in_(payload.collection_ids)).all()
+        cols = (
+            db.query(Collection)
+            .filter(Collection.owner_id == owner_id, Collection.id.in_(payload.collection_ids))
+            .all()
+        )
         item.collections = cols
 
     db.add(
@@ -187,7 +206,7 @@ def capture_or_merge_item(db: Session, payload: CaptureItemIn) -> CaptureItemRes
 
     enqueued_job_id: str | None = None
     if payload.enqueue_processing and (payload.url or payload.caption or payload.personal_notes.strip()):
-        job = ProcessingJob(item_id=item.id, job_type="full_pipeline", status="queued")
+        job = ProcessingJob(owner_id=owner_id, item_id=item.id, job_type="full_pipeline", status="queued")
         db.add(job)
         db.flush()
         enqueued_job_id = job.id
@@ -207,19 +226,36 @@ def capture_or_merge_item(db: Session, payload: CaptureItemIn) -> CaptureItemRes
 
 
 @router.post("/items", response_model=CaptureItemResult, status_code=status.HTTP_201_CREATED)
-def capture_item(payload: CaptureItemIn, db: Session = Depends(get_db)) -> CaptureItemResult:
-    return capture_or_merge_item(db, payload)
+def capture_item(
+    payload: CaptureItemIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CaptureItemResult:
+    return capture_or_merge_item(db, payload, owner_id=current_user.id)
 
 
 @router.post("/suggest", response_model=SuggestResponse)
-def suggest_taxonomy(payload: SuggestRequest, db: Session = Depends(get_db)) -> SuggestResponse:
-    """Suggest category, subcategory, and tags snapped to the user's existing library taxonomy."""
+def suggest_taxonomy(
+    payload: SuggestRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SuggestResponse:
+    """Suggest category, subcategory, and tags snapped to the current user's taxonomy."""
     existing_cats = [
         row[0]
-        for row in db.query(KnowledgeCapsule.category).distinct().order_by(KnowledgeCapsule.category).all()
+        for row in (
+            db.query(KnowledgeCapsule.category)
+            .join(Item, KnowledgeCapsule.item_id == Item.id)
+            .filter(Item.owner_id == current_user.id)
+            .distinct()
+            .order_by(KnowledgeCapsule.category)
+            .all()
+        )
         if row[0]
     ]
-    existing_tags = [t.name for t in db.query(Tag).order_by(Tag.name).all()]
+    existing_tags = [
+        t.name for t in db.query(Tag).filter(Tag.owner_id == current_user.id).order_by(Tag.name).all()
+    ]
 
     platform = normalize_url(payload.url).platform if payload.url else "manual"
     extracted = MockAIProvider().extract(
@@ -233,7 +269,6 @@ def suggest_taxonomy(payload: SuggestRequest, db: Session = Depends(get_db)) -> 
     )
 
     suggested_cat = extracted.category
-    # Snap to existing user taxonomy if equivalent (e.g. soccer -> football)
     if suggested_cat == "football" and "soccer" in existing_cats and "football" not in existing_cats:
         suggested_cat = "soccer"
     elif suggested_cat == "soccer" and "football" in existing_cats and "soccer" not in existing_cats:
@@ -264,13 +299,18 @@ def list_items(
     sort: str = Query(default="newest"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ItemSummaryOut]:
-    query = db.query(Item).options(
-        joinedload(Item.knowledge),
-        joinedload(Item.tags),
-        joinedload(Item.collections),
-        joinedload(Item.assets),
+    query = (
+        db.query(Item)
+        .filter(Item.owner_id == current_user.id)
+        .options(
+            joinedload(Item.knowledge),
+            joinedload(Item.tags),
+            joinedload(Item.collections),
+            joinedload(Item.assets),
+        )
     )
 
     fts_order: dict[str, int] | None = None
@@ -320,9 +360,14 @@ def list_items(
 
 
 @router.get("/categories")
-def list_categories(db: Session = Depends(get_db)) -> dict:
+def list_categories(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
     rows = (
         db.query(KnowledgeCapsule.category, KnowledgeCapsule.subcategory, func.count(KnowledgeCapsule.id))
+        .join(Item, KnowledgeCapsule.item_id == Item.id)
+        .filter(Item.owner_id == current_user.id)
         .group_by(KnowledgeCapsule.category, KnowledgeCapsule.subcategory)
         .all()
     )
@@ -336,14 +381,21 @@ def list_categories(db: Session = Depends(get_db)) -> dict:
 
 
 @router.get("/tags")
-def list_tags(db: Session = Depends(get_db)) -> dict:
-    tags = db.query(Tag).order_by(Tag.name).all()
+def list_tags(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    tags = db.query(Tag).filter(Tag.owner_id == current_user.id).order_by(Tag.name).all()
     return {"tags": [{"id": t.id, "name": t.name, "count": len(t.items)} for t in tags]}
 
 
 @router.get("/items/{item_id}", response_model=ItemDetailOut)
-def get_item(item_id: str, db: Session = Depends(get_db)) -> ItemDetailOut:
-    item = db.get(Item, item_id)
+def get_item(
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ItemDetailOut:
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
     return serialize_item_detail(db, item)
@@ -353,10 +405,11 @@ def get_item(item_id: str, db: Session = Depends(get_db)) -> ItemDetailOut:
 def get_related_items(
     item_id: str,
     limit: int = Query(default=8, ge=1, le=24),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ItemSummaryOut]:
-    """Return YouTube-style related items ranked by explicit links, category, subcategory, and shared tags."""
-    target = db.get(Item, item_id)
+    """Return YouTube-style related items strictly within the current user's library."""
+    target = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
 
@@ -380,7 +433,7 @@ def get_related_items(
             joinedload(Item.collections),
             joinedload(Item.assets),
         )
-        .filter(Item.id != item_id)
+        .filter(Item.owner_id == current_user.id, Item.id != item_id)
         .order_by(Item.created_at.desc())
         .limit(120)
         .all()
@@ -416,8 +469,13 @@ def get_related_items(
 
 
 @router.patch("/items/{item_id}", response_model=ItemDetailOut)
-def update_item(item_id: str, payload: ItemUpdateIn, db: Session = Depends(get_db)) -> ItemDetailOut:
-    item = db.get(Item, item_id)
+def update_item(
+    item_id: str,
+    payload: ItemUpdateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ItemDetailOut:
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
 
@@ -439,10 +497,14 @@ def update_item(item_id: str, payload: ItemUpdateIn, db: Session = Depends(get_d
             setattr(item, field, val)
 
     if payload.tags is not None:
-        item.tags = _get_or_create_tags(db, payload.tags)
+        item.tags = _get_or_create_tags(db, current_user.id, payload.tags)
 
     if payload.collection_ids is not None:
-        item.collections = db.query(Collection).filter(Collection.id.in_(payload.collection_ids)).all()
+        item.collections = (
+            db.query(Collection)
+            .filter(Collection.owner_id == current_user.id, Collection.id.in_(payload.collection_ids))
+            .all()
+        )
 
     if payload.knowledge is not None:
         k = item.knowledge
@@ -483,11 +545,14 @@ def update_item(item_id: str, payload: ItemUpdateIn, db: Session = Depends(get_d
 
 
 @router.delete("/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_item(item_id: str, db: Session = Depends(get_db)) -> None:
-    item = db.get(Item, item_id)
+def delete_item(
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
-    # Clean up local asset files belonging solely to this item
     for asset in list(item.assets):
         try:
             path = resolve_safe_asset_path(settings.asset_root, asset.relative_path)
@@ -503,9 +568,12 @@ def delete_item(item_id: str, db: Session = Depends(get_db)) -> None:
 
 @router.post("/items/{item_id}/transcript", response_model=ItemDetailOut)
 def upsert_manual_transcript(
-    item_id: str, payload: TranscriptManualIn, db: Session = Depends(get_db)
+    item_id: str,
+    payload: TranscriptManualIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ) -> ItemDetailOut:
-    item = db.get(Item, item_id)
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
     if item.transcript:
@@ -544,9 +612,10 @@ async def upload_asset(
     file: UploadFile = File(...),
     asset_type: str = Form(default="image"),
     caption: str | None = Form(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AssetOut:
-    item = db.get(Item, item_id)
+    item = db.query(Item).filter(Item.id == item_id, Item.owner_id == current_user.id).first()
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
 
@@ -611,9 +680,13 @@ async def upload_asset(
 
 
 @router.get("/assets/{asset_id}/file")
-def get_asset_file(asset_id: str, db: Session = Depends(get_db)) -> FileResponse:
+def get_asset_file(
+    asset_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> FileResponse:
     asset = db.get(Asset, asset_id)
-    if not asset:
+    if not asset or not asset.item or asset.item.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
     path = resolve_safe_asset_path(settings.asset_root, asset.relative_path)
     if not path.exists():

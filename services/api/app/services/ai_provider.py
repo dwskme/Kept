@@ -260,9 +260,10 @@ class OllamaAIProvider:
                 ],
                 "stream": False,
                 "format": "json",
-                "think": False,
                 "options": {"temperature": 0.1},
             }
+            if "qwen3" in self.model_name.lower():
+                payload["think"] = False
             try:
                 resp = httpx.post(f"{self.base_url}/api/chat", json=payload, timeout=120.0)
                 resp.raise_for_status()

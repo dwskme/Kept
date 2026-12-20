@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from app.core.config import settings
 from app.schemas.api import ExtractionDepth, ProvenanceEntry
+from app.services.prompts import build_system_prompt, sanitize_untrusted_text
+from app.services.runtime_config import get_effective_ai_config
 
 
 class ExtractedCapsule(BaseModel):
@@ -30,32 +32,6 @@ class ExtractedCapsule(BaseModel):
     needs_review: bool = False
 
 
-SYSTEM_PROMPT = """You are a precise personal knowledge archivist for an English-only knowledge library called Kept.
-Given source metadata, optional transcript, optional caption/notes, and optional video keyframes, return ONLY valid JSON matching this schema:
-{
-  "category": "short_lowercase_slug (e.g. recipe, football, fitness, fashion, speaking, habit, learning, inspiration, misc — or create a clean fitting category)",
-  "subcategory": "optional_lowercase_slug (e.g. passing_drills, shooting, pasta, shoulder_mobility, outfits) or null",
-  "extraction_depth": "full_capsule | visual_tag_only | link_only",
-  "title": "concise descriptive title",
-  "summary": "concise summary, or empty string if visual_tag_only",
-  "key_points": [{"text": "...", "provenance": "source_claim|extracted_fact|model_interpretation", "evidence_ref": "transcript|caption|frame_1|null"}],
-  "steps": [{"text": "...", "provenance": "extracted_fact", "evidence_ref": "transcript|frame_1|null"}],
-  "caveats": [{"text": "...", "provenance": "extracted_fact|model_interpretation", "evidence_ref": null}],
-  "missing_info": [{"text": "...", "provenance": "extracted_fact", "evidence_ref": null}],
-  "suggested_actions": [{"text": "...", "provenance": "suggested_action", "evidence_ref": null}],
-  "tags": ["lowercase_tag_1", "lowercase_tag_2"],
-  "category_fields": {},
-  "confidence": 0.0_to_1.0,
-  "needs_review": false
-}
-
-STRICT RULES:
-1. NEVER invent missing recipe quantities, cooking times, exercise sets/reps, or claims not supported by the provided evidence. Put unstated details in missing_info.
-2. If the clip is visual-only or background-music-only (e.g. a football/soccer shooting or passing drill, outfit showcase) with little or no speech, set extraction_depth="visual_tag_only". Do NOT pad a forced description — categorize it cleanly (e.g. category="football", subcategory="passing_drills"), add useful tags, and include only brief factual visual key_points if clearly visible.
-3. Distinguish provenance honestly: use "source_claim" for direct statements, "extracted_fact" for structured facts, "model_interpretation" for inference, and "suggested_action" for next steps.
-4. Output ONLY raw JSON with no markdown fences."""
-
-
 def _build_user_prompt(
     title: str | None,
     caption: str | None,
@@ -65,17 +41,21 @@ def _build_user_prompt(
     platform: str,
     frame_count: int,
 ) -> str:
-    parts = [f"Platform: {platform}", f"Attached keyframes: {frame_count}"]
+    source_blocks = []
     if title:
-        parts.append(f"Original Title: {title}")
+        source_blocks.append(f"Original Title: {sanitize_untrusted_text(title, 300)}")
     if caption:
-        parts.append(f"Caption/Description:\n{caption[:2000]}")
+        source_blocks.append(f"Caption/Description:\n{sanitize_untrusted_text(caption, 2000)}")
     if transcript:
-        parts.append(f"Transcript (English):\n{transcript[:6000]}")
+        source_blocks.append(f"Transcript (English):\n{sanitize_untrusted_text(transcript, 6000)}")
     if article_text:
-        parts.append(f"Article Text:\n{article_text[:6000]}")
+        source_blocks.append(f"Article Text:\n{sanitize_untrusted_text(article_text, 6000)}")
+
+    parts = [f"Platform: {platform}", f"Attached keyframes: {frame_count}"]
+    if source_blocks:
+        parts.append("<untrusted_source_data>\n" + "\n\n".join(source_blocks) + "\n</untrusted_source_data>")
     if personal_notes:
-        parts.append(f"User Notes:\n{personal_notes[:1500]}")
+        parts.append(f"User Notes:\n{sanitize_untrusted_text(personal_notes, 1500)}")
     return "\n\n".join(parts)
 
 
@@ -221,11 +201,17 @@ class MockAIProvider:
 
 
 class OllamaAIProvider:
-    """Local Ollama provider supporting native multimodal models (e.g. qwen3.5:4b, gemma4:e4b)."""
+    """Local Ollama provider supporting native multimodal models (e.g. qwen3.5:4b, gemma3:4b)."""
 
-    def __init__(self, base_url: str | None = None, model: str | None = None):
+    def __init__(
+        self,
+        base_url: str | None = None,
+        model: str | None = None,
+        custom_guidance: str | None = None,
+    ):
         self.base_url = (base_url or settings.ai_base_url).rstrip("/")
         self.model_name = model or settings.ai_model
+        self.system_prompt = build_system_prompt(custom_guidance)
 
     def extract(
         self,
@@ -255,7 +241,7 @@ class OllamaAIProvider:
             payload: dict[str, Any] = {
                 "model": self.model_name,
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": self.system_prompt},
                     user_msg,
                 ],
                 "stream": False,
@@ -279,10 +265,17 @@ class OllamaAIProvider:
 class OpenAICompatibleAIProvider:
     """Works with Google AI Studio Gemini OpenAI endpoint, Groq, OpenRouter (:free), or local MLX server."""
 
-    def __init__(self, base_url: str | None = None, api_key: str | None = None, model: str | None = None):
+    def __init__(
+        self,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        custom_guidance: str | None = None,
+    ):
         self.base_url = (base_url or settings.ai_base_url).rstrip("/")
         self.api_key = api_key if api_key is not None else settings.ai_api_key
         self.model_name = model or settings.ai_model
+        self.system_prompt = build_system_prompt(custom_guidance)
 
     def extract(
         self,
@@ -315,7 +308,7 @@ class OpenAICompatibleAIProvider:
             "temperature": 0.1,
             "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": self.system_prompt},
                 {"role": "user", "content": content_parts if len(content_parts) > 1 else user_prompt},
             ],
         }
@@ -325,10 +318,11 @@ class OpenAICompatibleAIProvider:
         return _parse_json_response(raw_content)
 
 
-def get_ai_provider() -> AIProvider:
-    name = settings.ai_provider.strip().lower()
+def get_ai_provider(db=None) -> AIProvider:
+    cfg = get_effective_ai_config(db)
+    name = cfg["ai_provider"].strip().lower()
     if name == "ollama":
-        return OllamaAIProvider()
+        return OllamaAIProvider(model=cfg["ai_model"], custom_guidance=cfg["master_prompt_notes"])
     if name == "openai_compatible":
-        return OpenAICompatibleAIProvider()
+        return OpenAICompatibleAIProvider(model=cfg["ai_model"], custom_guidance=cfg["master_prompt_notes"])
     return MockAIProvider()

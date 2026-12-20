@@ -207,19 +207,25 @@ def process_job(db: Session, job: ProcessingJob) -> None:
                 _store_local_asset(db, item, local_video_path, "originals", "video", "video/mp4")
 
             if item.preservation_mode != "link_only":
-                frames = extract_keyframes_ffmpeg(local_video_path, work_dir / "frames")
-                for fpath, ts in frames:
-                    _store_local_asset(
-                        db, item, fpath, "keyframes", "keyframe", "image/jpeg", timestamp_sec=ts
-                    )
-                if frames:
-                    _log_event(db, item.id, job.id, "keyframes", "completed", f"Extracted {len(frames)} keyframes")
+                has_thumbnail = any(a.asset_type in {"thumbnail", "image"} for a in item.assets)
+                need_keyframes = item.preservation_mode in {"visual_snapshot", "offline_archive"} or not has_thumbnail
+                if need_keyframes:
+                    max_frames = None if item.preservation_mode in {"visual_snapshot", "offline_archive"} else 3
+                    frames = extract_keyframes_ffmpeg(local_video_path, work_dir / "frames", max_frames=max_frames)
+                    for fpath, ts in frames:
+                        _store_local_asset(
+                            db, item, fpath, "keyframes", "keyframe", "image/jpeg", timestamp_sec=ts
+                        )
+                    if frames:
+                        _log_event(db, item.id, job.id, "keyframes", "completed", f"Extracted {len(frames)} keyframes")
+                else:
+                    _log_event(db, item.id, job.id, "keyframes", "skipped", "Reused cover thumbnail (saved storage)")
 
                 # Transcribe audio if no transcript yet
                 if not item.transcript:
                     wav_path = extract_audio_ffmpeg(local_video_path, work_dir / "audio.wav")
                     if wav_path:
-                        stt = get_stt_provider()
+                        stt = get_stt_provider(db)
                         stt_res = stt.transcribe(wav_path)
                         db.add(
                             Transcript(
@@ -258,7 +264,7 @@ def process_job(db: Session, job: ProcessingJob) -> None:
                     "Preserved user-edited knowledge capsule (not overwritten).",
                 )
             else:
-                ai = get_ai_provider()
+                ai = get_ai_provider(db)
                 image_paths: list[Path] = []
                 for asset in item.assets:
                     if asset.asset_type in {"keyframe", "image", "thumbnail"}:

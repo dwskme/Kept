@@ -7,6 +7,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.core.config import settings
+from app.services.runtime_config import get_effective_stt_config
 
 
 @dataclass
@@ -119,8 +120,9 @@ class GroqSTTProvider:
         )
 
 
-def get_stt_provider() -> STTProvider:
-    name = settings.stt_provider.strip().lower()
+def get_stt_provider(db=None) -> STTProvider:
+    cfg = get_effective_stt_config(db)
+    name = cfg["stt_provider"].strip().lower()
     if name == "mlx_whisper":
         return MLXWhisperProvider()
     if name == "parakeet_mlx":

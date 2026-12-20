@@ -1,4 +1,5 @@
 from app.models.entities import (
+    AppSetting,
     Asset,
     Collection,
     Item,
@@ -11,6 +12,7 @@ from app.models.entities import (
 )
 
 __all__ = [
+    "AppSetting",
     "Asset",
     "Collection",
     "Item",

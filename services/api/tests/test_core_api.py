@@ -198,3 +198,29 @@ def test_spa_fallback_serving(client):
         assert "Kept" in r_graph.text
     r_missing_api = client.get("/api/does-not-exist")
     assert r_missing_api.status_code == 404
+
+
+def test_runtime_settings_patch_and_models(client, monkeypatch):
+    monkeypatch.setattr(
+        "app.main.list_available_ollama_models",
+        lambda: [{"name": "gemma3:4b", "size_bytes": 3300000000}, {"name": "qwen3.5:4b", "size_bytes": 3400000000}],
+    )
+    res = client.patch(
+        "/api/settings",
+        json={
+            "ai_provider": "ollama",
+            "ai_model": "qwen3.5:4b",
+            "master_prompt_notes": "Prefer concise bullet points.",
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ai_provider"] == "ollama"
+    assert body["ai_model"] == "qwen3.5:4b"
+    assert body["master_prompt_notes"] == "Prefer concise bullet points."
+
+    models_res = client.get("/api/models")
+    assert models_res.status_code == 200
+    mdata = models_res.json()
+    assert mdata["active_ai_model"] == "qwen3.5:4b"
+    assert [m["name"] for m in mdata["ollama_models"]] == ["gemma3:4b", "qwen3.5:4b"]

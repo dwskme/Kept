@@ -3,15 +3,25 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from app.api.routes import collections, export, graph, items, jobs
 from app.core.config import REPO_ROOT, settings
+from app.core.security import verify_auth_token
 from app.db.base import Base
 from app.db.fts import ensure_fts_table
-from app.db.session import engine
+from app.db.session import engine, get_db
+from app.services.prompts import DEFAULT_MASTER_PROMPT
+from app.services.runtime_config import (
+    get_effective_ai_config,
+    get_effective_stt_config,
+    list_available_ollama_models,
+    update_runtime_overrides,
+)
 from app.workers.job_worker import worker_loop
 import app.models  # noqa: F401
 
@@ -66,25 +76,58 @@ def health() -> dict:
     }
 
 
-@app.get("/api/settings")
-def get_runtime_settings() -> dict:
+class RuntimeSettingsPatch(BaseModel):
+    ai_provider: str | None = None
+    ai_model: str | None = None
+    stt_provider: str | None = None
+    stt_model: str | None = None
+    master_prompt_notes: str | None = None
+
+
+@app.get("/api/settings", dependencies=[Depends(verify_auth_token)])
+def get_runtime_settings(db: Session = Depends(get_db)) -> dict:
     asset_bytes = 0
     if settings.asset_root.exists():
         for p in settings.asset_root.rglob("*"):
             if p.is_file():
                 asset_bytes += p.stat().st_size
+    ai_cfg = get_effective_ai_config(db)
+    stt_cfg = get_effective_stt_config(db)
     return {
         "app_env": settings.app_env,
-        "ai_provider": settings.ai_provider,
-        "ai_model": settings.ai_model,
-        "stt_provider": settings.stt_provider,
-        "stt_model": settings.stt_model,
+        "ai_provider": ai_cfg["ai_provider"],
+        "ai_model": ai_cfg["ai_model"],
+        "master_prompt_notes": ai_cfg["master_prompt_notes"],
+        "default_master_prompt": DEFAULT_MASTER_PROMPT,
+        "stt_provider": stt_cfg["stt_provider"],
+        "stt_model": stt_cfg["stt_model"],
         "max_frames_per_item": settings.max_frames_per_item,
         "max_video_seconds": settings.max_video_seconds,
         "max_upload_mb": settings.max_upload_mb,
         "capture_relay_configured": bool(settings.capture_relay_url),
         "telegram_configured": bool(settings.telegram_bot_token),
         "asset_storage_bytes": asset_bytes,
+    }
+
+
+@app.patch("/api/settings", dependencies=[Depends(verify_auth_token)])
+def patch_runtime_settings(payload: RuntimeSettingsPatch, db: Session = Depends(get_db)) -> dict:
+    update_runtime_overrides(db, payload.model_dump(exclude_none=False))
+    return get_runtime_settings(db)
+
+
+@app.get("/api/models", dependencies=[Depends(verify_auth_token)])
+def list_models(db: Session = Depends(get_db)) -> dict:
+    ai_cfg = get_effective_ai_config(db)
+    stt_cfg = get_effective_stt_config(db)
+    return {
+        "active_ai_provider": ai_cfg["ai_provider"],
+        "active_ai_model": ai_cfg["ai_model"],
+        "active_stt_provider": stt_cfg["stt_provider"],
+        "active_stt_model": stt_cfg["stt_model"],
+        "ollama_models": list_available_ollama_models(),
+        "ai_providers": ["ollama", "mock", "openai_compatible"],
+        "stt_providers": ["mlx_whisper", "parakeet_mlx", "mock", "groq"],
     }
 
 

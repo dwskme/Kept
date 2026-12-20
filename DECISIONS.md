@@ -44,3 +44,13 @@
 - **Date:** 2026-12-20
 - **Decision:** Use `uv` to pin Python 3.12 for `services/api` instead of the host's Homebrew Python 3.15.3.
 - **Why:** Avoids missing prebuilt wheels for native dependencies (`pydantic-core`, `sqlalchemy`, `mlx`, etc.).
+
+## ADR-008: English-Only Audio, Dynamic Categories & Visual-Only Mode
+- **Date:** 2026-12-20
+- **Decision:** Target English-only transcription (allowing background-music-only clips with no speech to gracefully resolve as visual-only items), make categories/subcategories dynamic and user-extensible (e.g., `football` → `shooting`, `passing_drills`), and support `visual_tag_only` extraction without forcing artificial summaries. No model fine-tuning — use structured JSON + few-shot prompting and `scripts/benchmark_models.py` to compare lightweight models.
+- **Why:** Matches real saved content (sports drills, visual fashion/fitness clips with music) and avoids hallucinated filler descriptions.
+
+## ADR-009: Interactive Knowledge Graph & Obsidian-Compatible Export
+- **Date:** 2026-12-20
+- **Decision:** Add an `item_links` table, a `/api/graph` endpoint, an interactive `/graph` mindmap view in SvelteKit, and an Obsidian-compatible Markdown vault export (`YAML frontmatter` + `[[wikilinks]]` + bundled keyframes).
+- **Why:** Gives interconnected mindmap exploration inside Kept and zero lock-in portability to Obsidian/Notion with minimal schema complexity.

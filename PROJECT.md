@@ -38,14 +38,16 @@ Every saved item keeps three layers distinct in both SQLite and the UI:
 - Optional permitted original media copy (`offline_archive` mode)
 - Asset metadata: relative path under `data/assets/`, SHA-256 hash, MIME type, byte size, `origin` (`platform`, `user_upload`, `generated`, `export`)
 
-### C. Knowledge Record (Universal Capsule in v1)
-- `category` (`recipe`, `fashion`, `speaking`, `fitness`, `habit`, `learning`, `inspiration`, `misc`) & optional `subcategory`
-- `title`, `summary`
+### C. Knowledge Record (Universal Capsule + Lightweight Visual Mode in v1)
+- `category` (dynamic/user-extensible, seeded with `recipe`, `fashion`, `speaking`, `fitness`, `football`, `habit`, `learning`, `inspiration`, `misc`) & optional `subcategory` (e.g. `football` → `shooting`, `passing_drills`)
+- `extraction_depth` (`full_capsule`, `visual_tag_only`, `link_only`) — visual-only or music-only clips (e.g. sports drills) do not force filler summaries; keyframes + category/subcategory + tags + optional short visual key points are first-class
+- `title`, `summary` (optional for visual-only items)
 - `key_points[]`, `steps[]`, `caveats[]`, `missing_info[]`, `suggested_actions[]` — each tagged with provenance type (`source_claim`, `extracted_fact`, `model_interpretation`, `personal_note`, `suggested_action`) and optional evidence reference (transcript segment or frame ID)
-- `category_fields` (flexible JSON blob for category-specific details like ingredients, garments, exercise cues; dedicated rigid schemas deferred until after testing 30–50 real items)
+- `category_fields` (flexible JSON blob for category-specific details; dedicated rigid schemas deferred until after testing 30–50 real items)
 - `preservation_mode` (`link_only`, `visual_snapshot`, `knowledge_capsule`, `offline_archive`)
 - `review_status` (`unreviewed`, `needs_review`, `approved`) & `user_status` (`to_try`, `tried`, `reference`, `archived`)
 - `personal_notes` (never overwritten by AI reprocessing)
+- **Interconnected Knowledge Graph & Obsidian Export:** `item_links` table for explicit item-to-item relationships (`related`, `builds_on`, `variation_of`) plus automatic category/subcategory/tag edges, rendered in an interactive `/graph` mindmap view and exportable as an Obsidian-compatible Markdown vault (`YAML frontmatter` + `[[wikilinks]]` + bundled keyframes).
 
 ---
 

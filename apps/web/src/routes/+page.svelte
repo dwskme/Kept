@@ -235,7 +235,6 @@
 		<!-- Borderless Pinterest / Cosmos Visual Masonry Feed -->
 		<div class="columns-2 sm:columns-3 lg:columns-4 xl:columns-5 gap-3 sm:gap-4">
 			{#each items as item (item.id)}
-				{@const isVertical = item.platform === 'instagram' || item.platform === 'tiktok'}
 				{@const isActive = item.processing_status === 'queued' || item.processing_status === 'running'}
 				{@const canOpenSource = Boolean(item.original_url) && (item.source_availability === 'available' || item.source_availability === 'not_checked')}
 				<div
@@ -288,7 +287,7 @@
 								<img
 									src={withAuthToken(item.thumbnail_url)}
 									alt={item.title}
-									class="w-full object-cover {isVertical ? 'aspect-[4/5]' : 'aspect-video'} group-hover:scale-[1.03]"
+									class="w-full object-cover aspect-[4/3] group-hover:scale-[1.03]"
 									style="transition: transform 240ms ease;"
 									loading="lazy"
 								/>

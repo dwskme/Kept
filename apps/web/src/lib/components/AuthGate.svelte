@@ -145,5 +145,16 @@
 				{/if}
 			</button>
 		</form>
+
+		{#if !needsSetup}
+			<details class="text-xs pt-1" style="color: var(--text-muted);">
+				<summary class="cursor-pointer select-none">Forgot password?</summary>
+				<p class="pt-2 leading-relaxed">
+					Friends &amp; family: ask your Kept instance owner to reset your password in Settings. Owner: run
+					<code class="px-1 py-0.5 rounded" style="background-color: var(--bg-subtle);">scripts/reset_password.py &lt;username&gt;</code>
+					on your Mac.
+				</p>
+			</details>
+		{/if}
 	</div>
 </div>

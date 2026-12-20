@@ -37,7 +37,14 @@
 	let selectedAiModel = $state('gemma3:4b');
 	let selectedSttProvider = $state('mlx_whisper');
 	let customPromptNotes = $state('');
+	let maxVideoMinutes = $state(4);
 	let allowSignup = $state(false);
+
+	// Change own password
+	let currentPw = $state('');
+	let newPw = $state('');
+	let pwMsg = $state<string | null>(null);
+	let pwErr = $state<string | null>(null);
 
 	// Admin friend creation
 	let newUsername = $state('');
@@ -65,6 +72,7 @@
 			selectedAiModel = md.active_ai_model;
 			selectedSttProvider = md.active_stt_provider;
 			customPromptNotes = String(rt.master_prompt_notes || '');
+			maxVideoMinutes = Math.max(1, Math.round(Number(rt.max_video_seconds || 240) / 60));
 			allowSignup = Boolean(rt.allow_signup);
 			inboxItems = ib.items;
 			counts = ib.counts;
@@ -88,6 +96,7 @@
 			ai_model: selectedAiModel,
 			stt_provider: selectedSttProvider,
 			master_prompt_notes: customPromptNotes,
+			max_video_seconds: String(Math.max(60, Math.round(Number(maxVideoMinutes) * 60))),
 			allow_signup: allowSignup ? 'true' : 'false'
 		});
 		aiSavedMsg = 'Settings saved (stored in SQLite, .env untouched).';
@@ -117,6 +126,27 @@
 	async function toggleUserActive(userId: string, currentActive: boolean) {
 		await api.adminPatchUser(userId, { is_active: !currentActive });
 		adminUsage = await api.adminUsage();
+	}
+
+	async function adminResetPw(userId: string, username: string) {
+		const pw = prompt(`Enter new password (6+ chars) for @${username}:`);
+		if (!pw || pw.length < 6) return;
+		await api.adminPatchUser(userId, { password: pw });
+		friendMsg = `Password reset for @${username}.`;
+	}
+
+	async function handleChangeMyPassword(e: SubmitEvent) {
+		e.preventDefault();
+		pwMsg = null;
+		pwErr = null;
+		try {
+			await api.changePassword(currentPw, newPw);
+			currentPw = '';
+			newPw = '';
+			pwMsg = 'Password updated.';
+		} catch (err) {
+			pwErr = err instanceof Error ? err.message : 'Failed to update password';
+		}
 	}
 
 	async function runNext() {
@@ -284,7 +314,7 @@
 									<td class="py-2.5 px-2">{u.completed_jobs}</td>
 									<td class="py-2.5 px-2" style="color: {u.failed_jobs > 0 ? 'var(--danger)' : 'inherit'};">{u.failed_jobs}</td>
 									<td class="py-2.5 px-2">{formatBytes(u.storage_bytes)}</td>
-									<td class="py-2.5 pl-2">
+									<td class="py-2.5 pl-2 space-x-2">
 										{#if u.id !== currentUser?.id}
 											<button
 												type="button"
@@ -293,6 +323,14 @@
 												onclick={() => toggleUserActive(u.id, u.is_active)}
 											>
 												{u.is_active ? 'Active' : 'Disabled'}
+											</button>
+											<button
+												type="button"
+												class="underline cursor-pointer"
+												style="color: var(--text-muted);"
+												onclick={() => adminResetPw(u.id, u.username)}
+											>
+												Reset PW
 											</button>
 										{:else}
 											<span style="color: var(--text-muted);">Owner</span>
@@ -373,18 +411,34 @@
 				</div>
 			</div>
 
-			<div>
-				<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-prompt">
-					Custom Master Prompt Preferences (anti-hook & prompt-injection guardrails always active)
-				</label>
-				<textarea
-					id="cfg-prompt"
-					rows={2}
-					bind:value={customPromptNotes}
-					placeholder="e.g. Keep summaries to 1 sentence."
-					class="w-full px-3 py-2 rounded-lg border text-sm"
-					style="border-color: var(--border); background-color: var(--bg-canvas);"
-				></textarea>
+			<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+				<div>
+					<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-maxmin">
+						Max video duration (minutes, default 4)
+					</label>
+					<input
+						id="cfg-maxmin"
+						type="number"
+						min={1}
+						max={60}
+						bind:value={maxVideoMinutes}
+						class="w-full px-3 py-2 rounded-lg border text-sm"
+						style="border-color: var(--border); background-color: var(--bg-canvas);"
+					/>
+				</div>
+				<div>
+					<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-prompt">
+						Custom Master Prompt Preferences
+					</label>
+					<input
+						id="cfg-prompt"
+						type="text"
+						bind:value={customPromptNotes}
+						placeholder="e.g. Keep summaries to 1 sentence."
+						class="w-full px-3 py-2 rounded-lg border text-sm"
+						style="border-color: var(--border); background-color: var(--bg-canvas);"
+					/>
+				</div>
 			</div>
 
 			<div class="flex items-center justify-between gap-2">
@@ -481,6 +535,37 @@
 			</div>
 		{/if}
 	</section>
+
+	<!-- Change My Password -->
+	<form class="tactile-card p-5 space-y-3" onsubmit={handleChangeMyPassword}>
+		<h2 class="text-sm font-semibold" style="color: var(--text-ink);">Change My Password</h2>
+		<div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+			<input
+				type="password"
+				required
+				bind:value={currentPw}
+				placeholder="Current password"
+				class="px-3 py-2 rounded-lg border text-xs"
+				style="border-color: var(--border); background-color: var(--bg-canvas);"
+			/>
+			<input
+				type="password"
+				required
+				minlength={6}
+				bind:value={newPw}
+				placeholder="New password (6+ chars)"
+				class="px-3 py-2 rounded-lg border text-xs"
+				style="border-color: var(--border); background-color: var(--bg-canvas);"
+			/>
+			<button type="submit" class="btn-secondary text-xs">Update Password</button>
+		</div>
+		{#if pwMsg}
+			<p class="text-xs font-medium" style="color: var(--accent);">{pwMsg}</p>
+		{/if}
+		{#if pwErr}
+			<p class="text-xs font-medium" style="color: var(--danger);">{pwErr}</p>
+		{/if}
+	</form>
 
 	{#if runtime}
 		<section class="tactile-card p-5 space-y-2">

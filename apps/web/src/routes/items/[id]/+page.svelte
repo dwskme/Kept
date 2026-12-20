@@ -62,6 +62,50 @@
 		item?.processing_status === 'queued' || item?.processing_status === 'running'
 	);
 
+	interface MentionedProduct {
+		name: string;
+		description?: string;
+		url?: string | null;
+		verified?: boolean;
+	}
+
+	const mentionedProducts = $derived.by((): MentionedProduct[] => {
+		const raw = item?.knowledge?.category_fields?.mentioned_products;
+		return Array.isArray(raw) ? (raw as MentionedProduct[]) : [];
+	});
+
+	function splitWithBoldProducts(text: string): { text: string; bold: boolean; url?: string | null }[] {
+		if (!text || mentionedProducts.length === 0) return [{ text, bold: false }];
+		const names = mentionedProducts
+			.map((p) => p.name.trim())
+			.filter((n) => n.length >= 2)
+			.sort((a, b) => b.length - a.length);
+		if (names.length === 0) return [{ text, bold: false }];
+
+		const escaped = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+		const regex = new RegExp(`\\b(${escaped.join('|')})\\b`, 'gi');
+		const parts: { text: string; bold: boolean; url?: string | null }[] = [];
+		let lastIndex = 0;
+		for (const match of text.matchAll(regex)) {
+			const idx = match.index ?? 0;
+			if (idx > lastIndex) {
+				parts.push({ text: text.slice(lastIndex, idx), bold: false });
+			}
+			const matchedText = match[0];
+			const prod = mentionedProducts.find((p) => p.name.toLowerCase() === matchedText.toLowerCase());
+			parts.push({
+				text: matchedText,
+				bold: true,
+				url: prod?.verified && prod.url ? prod.url : null
+			});
+			lastIndex = idx + matchedText.length;
+		}
+		if (lastIndex < text.length) {
+			parts.push({ text: text.slice(lastIndex), bold: false });
+		}
+		return parts.length > 0 ? parts : [{ text, bold: false }];
+	}
+
 	async function loadItem() {
 		if (!itemId) return;
 		loading = true;
@@ -361,7 +405,7 @@
 					<img
 						src={withAuthToken(item.thumbnail_url)}
 						alt={item.title}
-						class="w-full max-h-[440px] object-contain mx-auto"
+						class="w-full aspect-video max-h-[380px] object-cover mx-auto"
 					/>
 				</div>
 			{/if}
@@ -442,8 +486,46 @@
 
 				{#if item.knowledge?.summary}
 					<p class="text-sm sm:text-base leading-relaxed" style="color: var(--text-ink);">
-						{item.knowledge.summary}
+						{#each splitWithBoldProducts(item.knowledge.summary) as seg}
+							{#if seg.bold && seg.url}
+								<a href={seg.url} target="_blank" rel="noopener noreferrer" class="font-semibold underline" style="color: var(--accent);">{seg.text}</a>
+							{:else if seg.bold}
+								<strong class="font-semibold">{seg.text}</strong>
+							{:else}
+								{seg.text}
+							{/if}
+						{/each}
 					</p>
+				{/if}
+
+				{#if mentionedProducts.length > 0}
+					<div class="p-3.5 rounded-xl border space-y-2" style="border-color: var(--border); background-color: var(--bg-canvas);">
+						<h2 class="text-xs font-semibold" style="color: var(--text-muted);">Mentioned Tools &amp; Products</h2>
+						<div class="space-y-2">
+							{#each mentionedProducts as prod}
+								<div class="flex items-start justify-between gap-2 text-xs">
+									<div class="min-w-0">
+										<strong class="font-semibold" style="color: var(--text-ink);">{prod.name}</strong>
+										{#if prod.description}
+											<span style="color: var(--text-muted);"> — {prod.description}</span>
+										{/if}
+									</div>
+									{#if prod.verified && prod.url}
+										<a
+											href={prod.url}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="btn-secondary px-2.5 py-1 text-xs inline-flex items-center gap-1 shrink-0"
+											style="text-decoration: none; color: var(--accent);"
+										>
+											<span>Visit</span>
+											<ExternalLink size={11} />
+										</a>
+									{/if}
+								</div>
+							{/each}
+						</div>
+					</div>
 				{/if}
 
 				{#if item.knowledge && item.knowledge.key_points.length > 0}
@@ -451,7 +533,17 @@
 						<h2 class="text-xs font-semibold" style="color: var(--text-muted);">Main points</h2>
 						<ul class="space-y-1.5 text-sm pl-4 list-disc leading-relaxed">
 							{#each item.knowledge.key_points as pt}
-								<li>{pt.text}</li>
+								<li>
+									{#each splitWithBoldProducts(pt.text) as seg}
+										{#if seg.bold && seg.url}
+											<a href={seg.url} target="_blank" rel="noopener noreferrer" class="font-semibold underline" style="color: var(--accent);">{seg.text}</a>
+										{:else if seg.bold}
+											<strong class="font-semibold">{seg.text}</strong>
+										{:else}
+											{seg.text}
+										{/if}
+									{/each}
+								</li>
 							{/each}
 						</ul>
 					</div>

@@ -23,6 +23,8 @@
 	let draggingNodeId = $state<string | null>(null);
 	let panning = $state(false);
 	let lastPointer = { x: 0, y: 0 };
+	let dragStart = { x: 0, y: 0 };
+	let didDrag = false;
 
 	function layoutGraph(rawNodes: GraphNode[], rawEdges: GraphEdge[]): SimNode[] {
 		const cx = 480;
@@ -131,6 +133,9 @@
 
 	function onPointerMoveSvg(e: PointerEvent) {
 		if (draggingNodeId) {
+			if (Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 5) {
+				didDrag = true;
+			}
 			const dx = (e.clientX - lastPointer.x) / zoom;
 			const dy = (e.clientY - lastPointer.y) / zoom;
 			lastPointer = { x: e.clientX, y: e.clientY };
@@ -261,9 +266,15 @@
 							onpointerdown={(e) => {
 								e.stopPropagation();
 								draggingNodeId = node.id;
+								didDrag = false;
+								dragStart = { x: e.clientX, y: e.clientY };
 								lastPointer = { x: e.clientX, y: e.clientY };
 							}}
 							onclick={() => {
+								if (didDrag) {
+									didDrag = false;
+									return;
+								}
 								if (node.item_id) goto(`/items/${node.item_id}`);
 							}}
 							onkeydown={(e) => {

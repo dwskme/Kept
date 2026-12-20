@@ -298,6 +298,12 @@ export const api = {
 			body: JSON.stringify({ username, password, display_name })
 		}),
 	authMe: () => request<UserProfile>('/api/auth/me'),
+	changePassword: (current_password: string, new_password: string) =>
+		request<{ status: string }>('/api/auth/change-password', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ current_password, new_password })
+		}),
 	adminCreateUser: (username: string, password: string, display_name = '') =>
 		request<UserProfile>('/api/admin/users', {
 			method: 'POST',

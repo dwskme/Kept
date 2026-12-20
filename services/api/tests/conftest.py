@@ -25,8 +25,12 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
     old_temp_root = settings.temp_root
     old_env = settings.app_env
     old_auth = settings.api_auth_token
+    old_ai = settings.ai_provider
+    old_stt = settings.stt_provider
     settings.app_env = "test"
     settings.api_auth_token = ""
+    settings.ai_provider = "mock"
+    settings.stt_provider = "mock"
     settings.asset_root = tmp_path / "assets"
     settings.temp_root = tmp_path / "temp"
     settings.ensure_dirs()
@@ -44,6 +48,8 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
     settings.app_env = old_env
     settings.api_auth_token = old_auth
+    settings.ai_provider = old_ai
+    settings.stt_provider = old_stt
     settings.asset_root = old_asset_root
     settings.temp_root = old_temp_root
     engine.dispose()

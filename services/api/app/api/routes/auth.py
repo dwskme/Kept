@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -19,6 +20,11 @@ from app.models.entities import Asset, Collection, Item, ProcessingJob, Tag, Use
 from app.services.runtime_config import get_runtime_overrides
 
 router = APIRouter(prefix="/api", tags=["auth"])
+
+# Simple in-memory login rate limiter: max 10 failed attempts per username per 5 minutes
+_FAILED_LOGINS: dict[str, list[float]] = {}
+_RATE_WINDOW_SEC = 300.0
+_MAX_ATTEMPTS = 10
 
 
 class UserOut(BaseModel):
@@ -110,19 +116,48 @@ def setup_first_admin(payload: AuthCredentialsIn, db: Session = Depends(get_db))
     return {"access_token": token, "user": _serialize_user(admin)}
 
 
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=6, max_length=128)
+
+
 @router.post("/auth/login")
 def login(payload: LoginIn, db: Session = Depends(get_db)) -> dict:
     uname = payload.username.strip().lower()
+    now = time.monotonic()
+    recent = [t for t in _FAILED_LOGINS.get(uname, []) if now - t < _RATE_WINDOW_SEC]
+    _FAILED_LOGINS[uname] = recent
+    if len(recent) >= _MAX_ATTEMPTS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts. Try again in a few minutes.",
+        )
+
     user = db.query(User).filter(User.username == uname).first()
     if not user or not verify_password(payload.password, user.password_hash):
+        _FAILED_LOGINS.setdefault(uname, []).append(now)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid username or password")
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
 
+    _FAILED_LOGINS.pop(uname, None)
     user.last_active_at = datetime.now(UTC)
     db.commit()
     token = create_access_token(user.id, user.role)
     return {"access_token": token, "user": _serialize_user(user)}
+
+
+@router.post("/auth/change-password")
+def change_password(
+    payload: ChangePasswordIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect")
+    current_user.password_hash = hash_password(payload.new_password)
+    db.commit()
+    return {"status": "ok"}
 
 
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED)

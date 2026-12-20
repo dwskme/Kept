@@ -18,6 +18,8 @@ ANTI-HOOK & DRY EXTRACTION RULES:
   - "key_points": 2 to 5 short, concrete points (no fluff, no repetition).
   - "steps": only when there is an actual sequence of actions/recipe/drill.
   - "caveats" / "missing_info": only genuinely important gaps (never invent quantities, reps, or timings).
+  - "tags": AT MOST 5 concise lowercase tags (never exceed 5 tags).
+  - "mentioned_products": if specific apps, tools, or products are named (e.g. Backdrop), list them with name and 1-sentence description; only include url if explicitly written in the caption/text (never guess URLs).
 - Visual-only / music-only clips (e.g. football drills, outfit showcases with no spoken explanation): set "extraction_depth": "visual_tag_only", leave "summary": "", assign clean "category", "subcategory", and "tags", and keep "key_points" minimal and factual.
 
 JSON SCHEMA:
@@ -32,7 +34,8 @@ JSON SCHEMA:
   "caveats": [{"text": "...", "provenance": "extracted_fact|model_interpretation", "evidence_ref": null}],
   "missing_info": [{"text": "...", "provenance": "extracted_fact", "evidence_ref": null}],
   "suggested_actions": [{"text": "...", "provenance": "suggested_action", "evidence_ref": null}],
-  "tags": ["lowercase_tag_1", "lowercase_tag_2"],
+  "tags": ["at_most_5_lowercase_tags"],
+  "mentioned_products": [{"name": "Product Name", "description": "What it does", "url": null}],
   "category_fields": {},
   "confidence": 0.0_to_1.0,
   "needs_review": false

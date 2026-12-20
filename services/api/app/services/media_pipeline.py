@@ -126,7 +126,13 @@ def _fetch_web_article(url: str) -> SourceInspectionResult:
     return result
 
 
-def _fetch_with_ytdlp(url: str, work_dir: Path, download_media: bool) -> tuple[dict[str, Any], Path | None, str | None]:
+def _fetch_with_ytdlp(
+    url: str,
+    work_dir: Path,
+    download_media: bool,
+    audio_only: bool = False,
+    max_seconds: int = 240,
+) -> tuple[dict[str, Any], Path | None, str | None]:
     """Best-effort public fetch via yt-dlp without bypassing logins or DRM."""
     try:
         import yt_dlp
@@ -135,22 +141,37 @@ def _fetch_with_ytdlp(url: str, work_dir: Path, download_media: bool) -> tuple[d
 
     work_dir.mkdir(parents=True, exist_ok=True)
     outtmpl = str(work_dir / "media.%(ext)s")
+    fmt = (
+        "bestaudio[ext=m4a]/bestaudio/mp4[height<=480]/best[height<=480]"
+        if audio_only
+        else "mp4[height<=720]/best[height<=720]/best"
+    )
     ydl_opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "outtmpl": outtmpl,
-        "format": "mp4[height<=720]/best[height<=720]/best",
+        "format": fmt,
         "max_filesize": settings.max_upload_mb * 1024 * 1024,
         "socket_timeout": 15,
     }
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=download_media)
+            info = ydl.extract_info(url, download=False)
             if not isinstance(info, dict):
                 return {}, None, "Unexpected yt-dlp metadata"
+
+            duration = info.get("duration")
+            if download_media and duration and max_seconds and float(duration) > max_seconds:
+                return (
+                    info,
+                    None,
+                    f"Skipped media download: video is {int(duration)}s (limit {max_seconds}s)",
+                )
+
             video_path = None
             if download_media:
+                ydl.download([url])
                 for candidate in work_dir.glob("media.*"):
                     if candidate.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov", ".m4a", ".mp3"}:
                         video_path = candidate
@@ -166,6 +187,7 @@ def inspect_source(
     platform_item_id: str | None,
     preservation_mode: str,
     work_dir: Path,
+    max_video_seconds: int = 240,
 ) -> SourceInspectionResult:
     """Inspect a source URL and collect permitted public metadata/media."""
     if platform == "web":
@@ -184,12 +206,19 @@ def inspect_source(
             result.transcript_text = t_text
             result.transcript_segments = t_segs
 
-    # Download media only when needed (not link_only, and skip full download if YouTube already gave us transcript unless offline_archive/visual_snapshot)
+    # Download media only when needed; use lightweight audio-only when cover exists in knowledge_capsule mode
     need_video = preservation_mode in {"visual_snapshot", "knowledge_capsule", "offline_archive"}
     if platform == "youtube" and result.transcript_text and preservation_mode == "knowledge_capsule":
         need_video = False
+    audio_only = preservation_mode == "knowledge_capsule" and bool(result.thumbnail_url)
 
-    info, video_path, ytdlp_err = _fetch_with_ytdlp(url, work_dir, download_media=need_video)
+    info, video_path, ytdlp_err = _fetch_with_ytdlp(
+        url,
+        work_dir,
+        download_media=need_video,
+        audio_only=audio_only,
+        max_seconds=max_video_seconds,
+    )
     if info:
         result.title = info.get("title") or result.title
         result.caption = info.get("description") or result.caption

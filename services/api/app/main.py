@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -20,6 +21,7 @@ from app.models.entities import User
 from app.services.prompts import DEFAULT_MASTER_PROMPT
 from app.services.runtime_config import (
     get_effective_ai_config,
+    get_effective_max_video_seconds,
     get_effective_stt_config,
     get_runtime_overrides,
     list_available_ollama_models,
@@ -31,6 +33,9 @@ from app.workers.job_worker import worker_loop
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings.ensure_dirs()
+    for leftover in settings.temp_root.glob("job_*"):
+        if leftover.is_dir():
+            shutil.rmtree(leftover, ignore_errors=True)
     Base.metadata.create_all(bind=engine)
     ensure_fts_table(engine)
 
@@ -85,6 +90,7 @@ class RuntimeSettingsPatch(BaseModel):
     stt_model: str | None = None
     master_prompt_notes: str | None = None
     allow_signup: str | None = None
+    max_video_seconds: str | None = None
 
 
 @app.get("/api/settings")
@@ -110,7 +116,7 @@ def get_runtime_settings(
         "stt_model": stt_cfg["stt_model"],
         "allow_signup": overrides.get("allow_signup", "false").lower() == "true",
         "max_frames_per_item": settings.max_frames_per_item,
-        "max_video_seconds": settings.max_video_seconds,
+        "max_video_seconds": get_effective_max_video_seconds(db),
         "max_upload_mb": settings.max_upload_mb,
         "capture_relay_configured": bool(settings.capture_relay_url),
         "telegram_configured": bool(settings.telegram_bot_token),

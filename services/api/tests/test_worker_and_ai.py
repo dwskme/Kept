@@ -296,3 +296,72 @@ def test_cover_thumbnail_first_skips_extra_keyframes(client, tmp_path, monkeypat
     assert keyframe_calls == []
     detail = client.get(f"/api/items/{cap['item']['id']}").json()
     assert any(a["asset_type"] == "thumbnail" for a in detail["assets"])
+
+
+def test_duration_cap_and_max_5_tags_and_product_verifier(client, tmp_path, monkeypatch):
+    from app.services.ai_provider import ExtractedCapsule
+    from app.services.media_pipeline import _fetch_with_ytdlp
+    from app.services.product_verifier import verify_products
+
+    # 1. Pre-download duration cap skips videos > max_seconds
+    class FakeYDL:
+        def __init__(self, *_args, **_kwargs):
+            self.downloaded = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            return {"title": "Long Podcast", "duration": 600}
+
+        def download(self, _urls):
+            self.downloaded = True
+
+    import sys
+    import types
+
+    fake_mod = types.SimpleNamespace(YoutubeDL=FakeYDL)
+    monkeypatch.setitem(sys.modules, "yt_dlp", fake_mod)
+    info, vpath, err = _fetch_with_ytdlp("https://youtube.com/watch?v=long1", tmp_path, download_media=True, max_seconds=240)
+    assert info["title"] == "Long Podcast"
+    assert vpath is None
+    assert "600s" in (err or "")
+
+    # 2. Max-5 tags cap in worker
+    class ManyTagsAI:
+        model_name = "mock-many-tags"
+
+        def extract(self, **_kwargs):
+            return ExtractedCapsule(
+                category="learning",
+                title="Backdrop Wallpaper App",
+                summary="Backdrop offers 4K animated wallpapers.",
+                tags=["t1", "t2", "t3", "t4", "t5", "t6", "t7"],
+            )
+
+    monkeypatch.setattr("app.workers.job_worker.get_ai_provider", lambda _db=None: ManyTagsAI())
+    cap = client.post(
+        "/api/items",
+        json={"title": "Backdrop App", "personal_notes": "Check out Backdrop", "enqueue_processing": True},
+    ).json()
+    client.post("/api/jobs/run-next")
+    detail = client.get(f"/api/items/{cap['item']['id']}").json()
+    assert len(detail["tags"]) <= 5
+
+    # 3. Product verifier keeps reachable URLs and drops unreachable ones
+    monkeypatch.setattr("app.services.product_verifier._verify_http_reachable", lambda u: "backdrop.app" in u)
+    monkeypatch.setattr("app.services.product_verifier._search_duckduckgo_official_url", lambda _n: None)
+    verified = verify_products(
+        [
+            {"name": "Backdrop", "description": "4K animated wallpapers"},
+            {"name": "GhostTool", "description": "Dead link", "url": "https://dead.example.invalid"},
+        ],
+        source_text="Try https://backdrop.app today",
+    )
+    assert verified[0]["verified"] is True
+    assert verified[0]["url"] == "https://backdrop.app"
+    assert verified[1]["verified"] is False
+    assert verified[1]["url"] is None

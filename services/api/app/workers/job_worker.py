@@ -30,6 +30,8 @@ from app.services.media_pipeline import (
     extract_keyframes_ffmpeg,
     inspect_source,
 )
+from app.services.product_verifier import verify_products
+from app.services.runtime_config import get_effective_max_video_seconds
 from app.services.stt_provider import get_stt_provider
 from app.workers.relay_poller import sync_relay_once
 from app.workers.telegram_poller import poll_telegram_once
@@ -151,12 +153,14 @@ def process_job(db: Session, job: ProcessingJob) -> None:
         local_video_path: Path | None = None
         if item.original_url:
             _log_event(db, item.id, job.id, "source_check", "started", f"Inspecting {item.platform} URL")
+            max_secs = get_effective_max_video_seconds(db)
             insp = inspect_source(
                 platform=item.platform,
                 url=item.original_url,
                 platform_item_id=item.platform_item_id,
                 preservation_mode=item.preservation_mode,
                 work_dir=work_dir,
+                max_video_seconds=max_secs,
             )
             item.source_availability = insp.availability
             item.source_availability_reason = insp.reason
@@ -297,14 +301,23 @@ def process_job(db: Session, job: ProcessingJob) -> None:
                 capsule.caveats_json = json.dumps([e.model_dump() for e in extracted.caveats])
                 capsule.missing_info_json = json.dumps([e.model_dump() for e in extracted.missing_info])
                 capsule.suggested_actions_json = json.dumps([e.model_dump() for e in extracted.suggested_actions])
-                capsule.category_fields_json = json.dumps(extracted.category_fields)
+                cat_fields = dict(extracted.category_fields or {})
+                if extracted.mentioned_products:
+                    raw_products = [p.model_dump() for p in extracted.mentioned_products]
+                    if settings.app_env != "test":
+                        source_blob = "\n".join(x for x in (item.original_caption, item.personal_notes) if x)
+                        cat_fields["mentioned_products"] = verify_products(raw_products, source_blob)
+                    else:
+                        cat_fields["mentioned_products"] = raw_products
+
+                capsule.category_fields_json = json.dumps(cat_fields)
                 capsule.confidence = extracted.confidence
                 capsule.model_used = ai.model_name
                 capsule.version = (capsule.version or 0) + 1
 
-                # Merge AI-suggested tags without removing existing user tags
+                # Merge at most 5 AI-suggested tags without removing existing user tags
                 existing_tag_names = {t.name for t in item.tags}
-                for tag_name in extracted.tags:
+                for tag_name in extracted.tags[:5]:
                     clean = tag_name.strip().lower().replace(" ", "_")
                     if clean and clean not in existing_tag_names:
                         tag = db.query(Tag).filter(Tag.name == clean).first()

@@ -15,6 +15,7 @@ ALLOWLISTED_KEYS = {
     "stt_model",
     "master_prompt_notes",
     "allow_signup",
+    "max_video_seconds",
 }
 
 
@@ -74,3 +75,16 @@ def list_available_ollama_models() -> list[dict[str, Any]]:
             ]
     except Exception:
         return []
+
+
+def get_effective_max_video_seconds(db: Session | None) -> int:
+    overrides = get_runtime_overrides(db) if db is not None else {}
+    raw = overrides.get("max_video_seconds")
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return settings.max_video_seconds

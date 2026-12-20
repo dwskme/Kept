@@ -90,3 +90,34 @@ def test_first_admin_setup_friend_isolation_and_zero_content_usage(client):
     )
     assert reg_ok.status_code == 201
     assert reg_ok.json()["user"]["role"] == "member"
+
+
+def test_change_password_and_login_rate_limit(client):
+    setup = client.post(
+        "/api/auth/setup",
+        json={"username": "admin1", "password": "old-password-1"},
+    ).json()
+    hdr = {"Authorization": f"Bearer {setup['access_token']}"}
+
+    # Wrong current password rejected
+    bad = client.post(
+        "/api/auth/change-password",
+        headers=hdr,
+        json={"current_password": "wrong", "new_password": "new-password-2"},
+    )
+    assert bad.status_code == 400
+
+    # Correct change succeeds and works for login
+    ok = client.post(
+        "/api/auth/change-password",
+        headers=hdr,
+        json={"current_password": "old-password-1", "new_password": "new-password-2"},
+    )
+    assert ok.status_code == 200
+    assert client.post("/api/auth/login", json={"username": "admin1", "password": "new-password-2"}).status_code == 200
+
+    # 10 failed logins trigger 429 rate limit
+    for _ in range(10):
+        client.post("/api/auth/login", json={"username": "admin1", "password": "bad"})
+    limited = client.post("/api/auth/login", json={"username": "admin1", "password": "bad"})
+    assert limited.status_code == 429

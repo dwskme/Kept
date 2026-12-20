@@ -15,6 +15,12 @@ from app.services.prompts import build_system_prompt, sanitize_untrusted_text
 from app.services.runtime_config import get_effective_ai_config
 
 
+class MentionedProduct(BaseModel):
+    name: str
+    description: str = ""
+    url: str | None = None
+
+
 class ExtractedCapsule(BaseModel):
     category: str = "misc"
     subcategory: str | None = None
@@ -27,6 +33,7 @@ class ExtractedCapsule(BaseModel):
     missing_info: list[ProvenanceEntry] = Field(default_factory=list)
     suggested_actions: list[ProvenanceEntry] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
+    mentioned_products: list[MentionedProduct] = Field(default_factory=list)
     category_fields: dict[str, Any] = Field(default_factory=dict)
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     needs_review: bool = False

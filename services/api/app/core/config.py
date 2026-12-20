@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     stt_model: str = "mlx-community/whisper-large-v3-turbo"
     stt_api_key: str = ""
 
-    max_video_seconds: int = 900
+    max_video_seconds: int = 240
     max_upload_mb: int = 500
     max_frames_per_item: int = 12
     max_concurrent_jobs: int = 1

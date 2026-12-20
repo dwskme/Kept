@@ -9,6 +9,7 @@ from app.models.entities import Item, ProcessingJob
 from app.schemas.api import ProcessingJobOut
 from app.services.serializers import serialize_item_summary
 from app.workers.job_worker import run_one_job
+from app.workers.relay_poller import sync_relay_once
 
 router = APIRouter(prefix="/api", tags=["jobs"], dependencies=[Depends(verify_auth_token)])
 
@@ -137,3 +138,10 @@ def trigger_run_next(db: Session = Depends(get_db)) -> dict:
     """Process one queued job synchronously (useful for dev/testing/manual flush)."""
     processed = run_one_job(db)
     return {"processed": processed}
+
+
+@router.post("/relay/sync")
+def trigger_relay_sync(db: Session = Depends(get_db)) -> dict:
+    """Pull pending captures from the configured Cloudflare Worker relay on demand."""
+    ingested = sync_relay_once(db)
+    return {"ingested": ingested}

@@ -31,6 +31,7 @@ from app.services.media_pipeline import (
     inspect_source,
 )
 from app.services.stt_provider import get_stt_provider
+from app.workers.relay_poller import sync_relay_once
 
 logger = logging.getLogger("kept.worker")
 
@@ -370,9 +371,15 @@ async def worker_loop(stop_event: asyncio.Event, poll_interval: float = 2.0) -> 
     with SessionLocal() as db:
         recover_interrupted_jobs(db)
 
+    ticks = 0
     while not stop_event.is_set():
         did_work = False
         try:
+            if ticks % 15 == 0 and settings.capture_relay_url:
+                with SessionLocal() as db:
+                    await asyncio.to_thread(sync_relay_once, db)
+            ticks += 1
+
             with SessionLocal() as db:
                 job = claim_next_job(db)
                 if job:

@@ -39,3 +39,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Local agent skill installs
+.agents/skills/
+skills-lock.json

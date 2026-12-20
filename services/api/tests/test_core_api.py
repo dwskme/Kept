@@ -149,3 +149,16 @@ def test_asset_upload_graph_and_obsidian_export(client):
         assert "Category/football.md" in names
         assert any(n.startswith("Items/") and n.endswith(".md") for n in names)
         assert any(n.startswith("assets/") for n in names)
+
+def test_spa_fallback_serving(client):
+    from app.main import WEB_BUILD_DIR
+
+    if WEB_BUILD_DIR.exists():
+        r_root = client.get("/")
+        assert r_root.status_code == 200
+        assert "Kept" in r_root.text
+        r_graph = client.get("/graph")
+        assert r_graph.status_code == 200
+        assert "Kept" in r_graph.text
+    r_missing_api = client.get("/api/does-not-exist")
+    assert r_missing_api.status_code == 404

@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from app.api.routes import collections, export, graph, items, jobs
-from app.core.config import settings
+from app.core.config import REPO_ROOT, settings
 from app.db.base import Base
 from app.db.fts import ensure_fts_table
 from app.db.session import engine
@@ -91,3 +92,24 @@ app.include_router(collections.router)
 app.include_router(graph.router)
 app.include_router(export.router)
 app.include_router(jobs.router)
+
+
+WEB_BUILD_DIR = (REPO_ROOT / "apps" / "web" / "build").resolve()
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def serve_spa(full_path: str):
+    """Serve the built SvelteKit PWA in single-process production mode."""
+    if full_path.startswith("api/") or full_path == "api":
+        raise HTTPException(status_code=404, detail="Not found")
+    if not WEB_BUILD_DIR.exists():
+        raise HTTPException(status_code=404, detail="Frontend build not found; run pnpm --dir apps/web build")
+
+    candidate = (WEB_BUILD_DIR / full_path).resolve()
+    if full_path and candidate.is_relative_to(WEB_BUILD_DIR) and candidate.is_file():
+        return FileResponse(candidate)
+
+    index_file = WEB_BUILD_DIR / "index.html"
+    if index_file.is_file():
+        return FileResponse(index_file)
+    raise HTTPException(status_code=404, detail="index.html not found")

@@ -1,6 +1,6 @@
 # Project Status (Kept)
 
-**Current Phase:** MVP Complete (Phases 0–6 implemented; AI/STT model tuning deferred to final pass)
+**Current Phase:** Beta Release (MVP Complete; AI/STT model tuning and final verification before v1.0.0 tag)
 **GitHub:** `dwskme/Kept` (private)
 
 ## Completed

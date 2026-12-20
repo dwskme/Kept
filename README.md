@@ -12,16 +12,19 @@ A local-first, cross-device **Personal Knowledge Library** that turns saved Inst
 - **Knowledge Graph & Portability:** Interactive `/graph` mindmap + Obsidian-compatible Vault `.zip` export (`YAML frontmatter` + `[[wikilinks]]` + keyframes)
 - **Remote & Mobile Capture (`services/relay/`):** Tailscale private access + free Cloudflare Worker/KV relay + iOS Shortcut ([docs/MOBILE_CAPTURE.md](docs/MOBILE_CAPTURE.md))
 
-## Quick Start
+## Quick Start (v1.0.0)
 
+### Single-process production mode (recommended for daily & Tailscale use)
 ```bash
 cp .env.example .env
+./scripts/start_kept.sh              # Localhost: http://127.0.0.1:8000
+./scripts/start_kept.sh --tailscale  # Private tailnet: http://<mac-tailscale-ip>:8000
+```
 
-# 1. Run database migrations & start FastAPI backend
+### Two-process dev mode
+```bash
 uv --directory services/api run alembic upgrade head
 uv --directory services/api run uvicorn app.main:app --reload
-
-# 2. Start SvelteKit PWA frontend (in another terminal)
 pnpm --dir apps/web dev
 ```
 

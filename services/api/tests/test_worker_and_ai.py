@@ -94,3 +94,70 @@ def test_worker_unavailable_source_and_user_edit_preservation(client, monkeypatc
     # Inbox surfaces items needing review / unavailable
     inbox = client.get("/api/inbox").json()
     assert inbox["counts"]["unavailable"] >= 1
+
+
+def test_relay_poller_ingests_and_acknowledges(client, monkeypatch):
+    deleted_urls: list[str] = []
+
+    class FakeResp:
+        def __init__(self, status_code=200, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, url, **_kwargs):
+            assert url == "https://relay.example.workers.dev/pending"
+            return FakeResp(
+                200,
+                {
+                    "items": [
+                        {
+                            "id": "rel-1",
+                            "url": "https://www.instagram.com/reel/RELAY123/?igsh=xyz",
+                            "notes": "Saved from iPhone while Mac asleep",
+                            "tags": ["mobile", "football"],
+                        }
+                    ]
+                },
+            )
+
+        def delete(self, url, **_kwargs):
+            deleted_urls.append(url)
+            return FakeResp(204)
+
+    monkeypatch.setattr("app.workers.relay_poller.httpx.Client", FakeClient)
+    from app.core.config import settings
+
+    old_url = settings.capture_relay_url
+    old_tok = settings.capture_relay_token
+    settings.capture_relay_url = "https://relay.example.workers.dev"
+    settings.capture_relay_token = "secret-token"
+    try:
+        res = client.post("/api/relay/sync")
+        assert res.status_code == 200
+        assert res.json()["ingested"] == 1
+        assert deleted_urls == ["https://relay.example.workers.dev/pending/rel-1"]
+
+        items = client.get("/api/items").json()
+        assert len(items) == 1
+        assert items[0]["platform"] == "instagram"
+        assert items[0]["processing_status"] == "queued"
+    finally:
+        settings.capture_relay_url = old_url
+        settings.capture_relay_token = old_tok

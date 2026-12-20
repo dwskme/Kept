@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { X } from 'lucide-svelte';
-	import { api, type CapturePayload } from '$lib/api';
+	import { X, Sparkles } from 'lucide-svelte';
+	import { api, type CapturePayload, type SuggestResponse } from '$lib/api';
 	import { enqueueOfflineCapture } from '$lib/offlineQueue';
 
 	let { onclose, oncaptured }: { onclose: () => void; oncaptured: () => void } = $props();
@@ -14,12 +14,42 @@
 	let preservationMode = $state<'knowledge_capsule' | 'visual_snapshot' | 'link_only' | 'offline_archive'>('knowledge_capsule');
 	let submitting = $state(false);
 	let feedback = $state<string | null>(null);
+	let existingItemId = $state<string | null>(null);
 	let errorMsg = $state<string | null>(null);
+	let suggestions = $state<SuggestResponse | null>(null);
+	let suggestTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function scheduleSuggest() {
+		if (suggestTimer) clearTimeout(suggestTimer);
+		if (!url.trim() && !title.trim() && !personalNotes.trim()) return;
+		suggestTimer = setTimeout(async () => {
+			try {
+				suggestions = await api.suggest({
+					url: url.trim() || undefined,
+					title: title.trim() || undefined,
+					notes: personalNotes.trim() || undefined
+				});
+			} catch {
+				// Ignore suggestion errors when offline
+			}
+		}, 280);
+	}
+
+	function addTagChip(tag: string) {
+		const current = tagsInput
+			.split(',')
+			.map((t) => t.trim())
+			.filter(Boolean);
+		if (!current.includes(tag)) {
+			tagsInput = [...current, tag].join(', ');
+		}
+	}
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
 		errorMsg = null;
 		feedback = null;
+		existingItemId = null;
 
 		const tags = tagsInput
 			.split(',')
@@ -45,11 +75,14 @@
 		submitting = true;
 		try {
 			const res = await api.captureItem(payload);
-			feedback = res.duplicate_of_id
-				? 'Saved! (Flagged as possible duplicate of an existing item.)'
-				: 'Saved to Kept and queued for processing.';
 			oncaptured();
-			setTimeout(() => onclose(), 650);
+			if (res.already_exists) {
+				existingItemId = res.item.id;
+				feedback = 'Already in your library — merged any new notes or tags.';
+			} else {
+				feedback = 'Saved to Kept and queued for processing.';
+				setTimeout(() => onclose(), 650);
+			}
 		} catch {
 			enqueueOfflineCapture(payload);
 			feedback = 'Mac unreachable — saved to local offline queue for automatic sync.';
@@ -63,15 +96,15 @@
 
 <div
 	class="fixed inset-0 z-50 flex items-center justify-center p-4"
-	style="background-color: rgba(24, 23, 21, 0.45);"
+	style="background-color: var(--overlay-scrim);"
 	role="dialog"
 	aria-modal="true"
 	aria-label="Quick Capture"
 >
-	<div class="surface-card w-full max-w-lg p-6 space-y-4">
+	<div class="surface-card w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
 		<div class="flex items-center justify-between">
-			<h2 class="text-lg font-semibold" style="color: var(--text-ink);">Capture to Library</h2>
-			<button type="button" class="p-1 rounded-md" onclick={onclose} aria-label="Close">
+			<h2 class="text-lg font-semibold" style="color: var(--text-ink);">Add to Feed</h2>
+			<button type="button" class="p-1 rounded-md cursor-pointer" onclick={onclose} aria-label="Close">
 				<X size={18} />
 			</button>
 		</div>
@@ -85,6 +118,7 @@
 					id="cap-url"
 					type="url"
 					bind:value={url}
+					oninput={scheduleSuggest}
 					placeholder="https://www.instagram.com/reel/..."
 					class="w-full px-3 py-2 rounded-lg border text-sm"
 					style="border-color: var(--border); background-color: var(--bg-canvas);"
@@ -93,41 +127,90 @@
 
 			<div>
 				<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cap-title">
-					Title (optional — auto-filled if blank)
+					Title (optional)
 				</label>
 				<input
 					id="cap-title"
 					type="text"
 					bind:value={title}
+					oninput={scheduleSuggest}
 					placeholder="e.g. One-touch passing triangle drill"
 					class="w-full px-3 py-2 rounded-lg border text-sm"
 					style="border-color: var(--border); background-color: var(--bg-canvas);"
 				/>
 			</div>
 
+			{#if suggestions}
+				<div class="p-3 rounded-lg border space-y-2" style="border-color: var(--border); background-color: var(--bg-subtle);">
+					<div class="flex items-center gap-1.5 text-xs font-medium" style="color: var(--accent);">
+						<Sparkles size={13} />
+						<span>Suggested from your taxonomy (tap to apply)</span>
+					</div>
+					<div class="flex flex-wrap gap-1.5">
+						<button
+							type="button"
+							class="px-2 py-0.5 rounded-full text-xs border cursor-pointer"
+							style="background-color: var(--bg-surface); border-color: var(--accent); color: var(--accent);"
+							onclick={() => {
+								category = suggestions!.suggested_category;
+								if (suggestions!.suggested_subcategory) {
+									subcategory = suggestions!.suggested_subcategory;
+								}
+							}}
+						>
+							+ {suggestions.suggested_category}{suggestions.suggested_subcategory ? ` / ${suggestions.suggested_subcategory}` : ''}
+						</button>
+						{#each suggestions.existing_categories.filter((c) => c !== suggestions!.suggested_category).slice(0, 5) as cat}
+							<button
+								type="button"
+								class="px-2 py-0.5 rounded-full text-xs border cursor-pointer"
+								style="background-color: var(--bg-surface); border-color: var(--border); color: var(--text-muted);"
+								onclick={() => (category = cat)}
+							>
+								{cat}
+							</button>
+						{/each}
+					</div>
+					{#if suggestions.suggested_tags.length > 0 || suggestions.existing_tags.length > 0}
+						<div class="flex flex-wrap gap-1">
+							{#each [...new Set([...suggestions.suggested_tags, ...suggestions.existing_tags.slice(0, 6)])] as tag}
+								<button
+									type="button"
+									class="px-2 py-0.5 rounded text-xs cursor-pointer"
+									style="background-color: var(--bg-surface); color: var(--text-muted);"
+									onclick={() => addTagChip(tag)}
+								>
+									#{tag}
+								</button>
+							{/each}
+						</div>
+					{/if}
+				</div>
+			{/if}
+
 			<div class="grid grid-cols-2 gap-3">
 				<div>
 					<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cap-cat">
-						Category (optional)
+						Category
 					</label>
 					<input
 						id="cap-cat"
 						type="text"
 						bind:value={category}
-						placeholder="football, recipe, fitness..."
+						placeholder="football, recipe..."
 						class="w-full px-3 py-2 rounded-lg border text-sm"
 						style="border-color: var(--border); background-color: var(--bg-canvas);"
 					/>
 				</div>
 				<div>
 					<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cap-sub">
-						Subcategory (optional)
+						Subcategory
 					</label>
 					<input
 						id="cap-sub"
 						type="text"
 						bind:value={subcategory}
-						placeholder="passing_drills, pasta..."
+						placeholder="passing_drills..."
 						class="w-full px-3 py-2 rounded-lg border text-sm"
 						style="border-color: var(--border); background-color: var(--bg-canvas);"
 					/>
@@ -143,14 +226,14 @@
 						id="cap-tags"
 						type="text"
 						bind:value={tagsInput}
-						placeholder="soccer, drills, quick"
+						placeholder="soccer, drills"
 						class="w-full px-3 py-2 rounded-lg border text-sm"
 						style="border-color: var(--border); background-color: var(--bg-canvas);"
 					/>
 				</div>
 				<div>
 					<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cap-mode">
-						Preservation mode
+						Preservation
 					</label>
 					<select
 						id="cap-mode"
@@ -158,10 +241,10 @@
 						class="w-full px-3 py-2 rounded-lg border text-sm"
 						style="border-color: var(--border); background-color: var(--bg-canvas);"
 					>
-						<option value="knowledge_capsule">Knowledge capsule (default)</option>
-						<option value="visual_snapshot">Visual snapshot (keyframes)</option>
+						<option value="knowledge_capsule">Knowledge capsule</option>
+						<option value="visual_snapshot">Visual snapshot</option>
 						<option value="link_only">Link only</option>
-						<option value="offline_archive">Offline archive (+video)</option>
+						<option value="offline_archive">Offline archive</option>
 					</select>
 				</div>
 			</div>
@@ -172,8 +255,9 @@
 				</label>
 				<textarea
 					id="cap-notes"
-					rows={3}
+					rows={2}
 					bind:value={personalNotes}
+					oninput={scheduleSuggest}
 					placeholder="Why you saved this, or key details..."
 					class="w-full px-3 py-2 rounded-lg border text-sm"
 					style="border-color: var(--border); background-color: var(--bg-canvas);"
@@ -184,13 +268,18 @@
 				<p class="text-xs font-medium" style="color: var(--danger);">{errorMsg}</p>
 			{/if}
 			{#if feedback}
-				<p class="text-xs font-medium" style="color: var(--accent);">{feedback}</p>
+				<div class="text-xs font-medium flex items-center justify-between gap-2" style="color: var(--accent);">
+					<span>{feedback}</span>
+					{#if existingItemId}
+						<a href="/items/{existingItemId}" class="underline shrink-0" onclick={onclose}>Open existing</a>
+					{/if}
+				</div>
 			{/if}
 
 			<div class="flex justify-end gap-2 pt-2">
 				<button type="button" class="btn-secondary" onclick={onclose}>Cancel</button>
 				<button type="submit" class="btn-primary" disabled={submitting}>
-					{submitting ? 'Saving...' : 'Save Item'}
+					{submitting ? 'Saving...' : 'Save'}
 				</button>
 			</div>
 		</form>

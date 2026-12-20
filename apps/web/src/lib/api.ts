@@ -174,6 +174,14 @@ export interface CapturePayload {
 	enqueue_processing?: boolean;
 }
 
+export interface SuggestResponse {
+	suggested_category: string;
+	suggested_subcategory?: string | null;
+	suggested_tags: string[];
+	existing_categories: string[];
+	existing_tags: string[];
+}
+
 function authHeaders(): Record<string, string> {
 	const token = typeof localStorage !== 'undefined' ? localStorage.getItem('kept_api_token') : null;
 	return token ? { Authorization: `Bearer ${token}` } : {};
@@ -208,11 +216,24 @@ export const api = {
 	},
 	getItem: (id: string) => request<ItemDetail>(`/api/items/${id}`),
 	captureItem: (payload: CapturePayload) =>
-		request<{ item: ItemDetail; duplicate_of_id?: string | null; enqueued_job_id?: string | null }>('/api/items', {
+		request<{
+			item: ItemDetail;
+			duplicate_of_id?: string | null;
+			already_exists?: boolean;
+			enqueued_job_id?: string | null;
+		}>('/api/items', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(payload)
 		}),
+	suggest: (payload: { url?: string; title?: string; caption?: string; notes?: string }) =>
+		request<SuggestResponse>('/api/suggest', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	syncTelegram: () => request<{ ingested: number }>('/api/telegram/sync', { method: 'POST' }),
+	syncRelay: () => request<{ ingested: number }>('/api/relay/sync', { method: 'POST' }),
 	updateItem: (id: string, payload: Record<string, unknown>) =>
 		request<ItemDetail>(`/api/items/${id}`, {
 			method: 'PATCH',

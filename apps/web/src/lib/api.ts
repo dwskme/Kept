@@ -1,0 +1,272 @@
+export interface ProvenanceEntry {
+	text: string;
+	provenance: 'source_claim' | 'extracted_fact' | 'model_interpretation' | 'personal_note' | 'suggested_action';
+	evidence_ref?: string | null;
+}
+
+export interface Asset {
+	id: string;
+	asset_type: string;
+	origin: string;
+	relative_path: string;
+	mime_type: string;
+	file_size_bytes: number;
+	timestamp_sec?: number | null;
+	caption?: string | null;
+	url: string;
+	created_at: string;
+}
+
+export interface TranscriptSegment {
+	start: number;
+	end: number;
+	text: string;
+}
+
+export interface Transcript {
+	id: string;
+	full_text: string;
+	segments: TranscriptSegment[];
+	language: string;
+	speech_detected: boolean;
+	source: string;
+	model_used?: string | null;
+	updated_at: string;
+}
+
+export interface KnowledgeCapsule {
+	id: string;
+	category: string;
+	subcategory?: string | null;
+	extraction_depth: 'full_capsule' | 'visual_tag_only' | 'link_only';
+	title: string;
+	summary: string;
+	key_points: ProvenanceEntry[];
+	steps: ProvenanceEntry[];
+	caveats: ProvenanceEntry[];
+	missing_info: ProvenanceEntry[];
+	suggested_actions: ProvenanceEntry[];
+	category_fields: Record<string, unknown>;
+	confidence?: number | null;
+	model_used?: string | null;
+	version: number;
+	user_edited: boolean;
+	updated_at: string;
+}
+
+export interface ItemLink {
+	id: string;
+	source_item_id: string;
+	target_item_id: string;
+	relation_type: string;
+	note?: string | null;
+	target_title?: string | null;
+	created_at: string;
+}
+
+export interface ProcessingJob {
+	id: string;
+	item_id: string;
+	job_type: string;
+	status: string;
+	attempts: number;
+	max_attempts: number;
+	error_code?: string | null;
+	error_message?: string | null;
+	created_at: string;
+	finished_at?: string | null;
+}
+
+export interface ProcessingEvent {
+	id: string;
+	stage: string;
+	status: string;
+	message: string;
+	created_at: string;
+}
+
+export interface ItemSummary {
+	id: string;
+	platform: string;
+	original_url?: string | null;
+	creator_handle?: string | null;
+	title: string;
+	summary: string;
+	category: string;
+	subcategory?: string | null;
+	extraction_depth: string;
+	source_availability: string;
+	preservation_mode: string;
+	processing_status: string;
+	review_status: string;
+	user_status: string;
+	rating?: number | null;
+	is_pinned_offline: boolean;
+	thumbnail_url?: string | null;
+	tags: string[];
+	collection_ids: string[];
+	created_at: string;
+	updated_at: string;
+}
+
+export interface ItemDetail extends ItemSummary {
+	normalized_url?: string | null;
+	platform_item_id?: string | null;
+	original_title?: string | null;
+	original_caption?: string | null;
+	source_availability_reason?: string | null;
+	source_last_checked_at?: string | null;
+	import_method: string;
+	personal_notes: string;
+	assets: Asset[];
+	transcript?: Transcript | null;
+	knowledge?: KnowledgeCapsule | null;
+	links: ItemLink[];
+	jobs: ProcessingJob[];
+	events: ProcessingEvent[];
+}
+
+export interface CategoryBucket {
+	name: string;
+	count: number;
+	subcategories: { name: string; count: number }[];
+}
+
+export interface Collection {
+	id: string;
+	name: string;
+	description: string;
+	color?: string | null;
+	item_count: number;
+	created_at: string;
+}
+
+export interface GraphNode {
+	id: string;
+	label: string;
+	node_type: 'item' | 'category' | 'subcategory' | 'tag';
+	category?: string | null;
+	item_id?: string | null;
+	count: number;
+}
+
+export interface GraphEdge {
+	source: string;
+	target: string;
+	edge_type: string;
+}
+
+export interface GraphData {
+	nodes: GraphNode[];
+	edges: GraphEdge[];
+}
+
+export interface CapturePayload {
+	url?: string;
+	title?: string;
+	caption?: string;
+	personal_notes?: string;
+	category?: string;
+	subcategory?: string;
+	tags?: string[];
+	collection_ids?: string[];
+	preservation_mode?: 'link_only' | 'visual_snapshot' | 'knowledge_capsule' | 'offline_archive';
+	enqueue_processing?: boolean;
+}
+
+function authHeaders(): Record<string, string> {
+	const token = typeof localStorage !== 'undefined' ? localStorage.getItem('kept_api_token') : null;
+	return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+	const res = await fetch(path, {
+		...init,
+		headers: {
+			...authHeaders(),
+			...(init.headers || {})
+		}
+	});
+	if (!res.ok) {
+		const msg = await res.text();
+		throw new Error(msg || `HTTP ${res.status}`);
+	}
+	if (res.status === 204) return undefined as T;
+	return res.json() as Promise<T>;
+}
+
+export const api = {
+	health: () => request<{ status: string; ai_provider: string; ai_model: string }>('/api/health'),
+	settings: () => request<Record<string, unknown>>('/api/settings'),
+	listItems: (params: Record<string, string | undefined> = {}) => {
+		const sp = new URLSearchParams();
+		for (const [k, v] of Object.entries(params)) {
+			if (v) sp.set(k, v);
+		}
+		const qs = sp.toString();
+		return request<ItemSummary[]>(`/api/items${qs ? `?${qs}` : ''}`);
+	},
+	getItem: (id: string) => request<ItemDetail>(`/api/items/${id}`),
+	captureItem: (payload: CapturePayload) =>
+		request<{ item: ItemDetail; duplicate_of_id?: string | null; enqueued_job_id?: string | null }>('/api/items', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	updateItem: (id: string, payload: Record<string, unknown>) =>
+		request<ItemDetail>(`/api/items/${id}`, {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	deleteItem: (id: string) => request<void>(`/api/items/${id}`, { method: 'DELETE' }),
+	upsertTranscript: (id: string, full_text: string) =>
+		request<ItemDetail>(`/api/items/${id}/transcript`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ full_text, language: 'en', speech_detected: true })
+		}),
+	uploadAsset: (id: string, file: File, assetType = 'image', caption = '') => {
+		const fd = new FormData();
+		fd.append('file', file);
+		fd.append('asset_type', assetType);
+		if (caption) fd.append('caption', caption);
+		return request<Asset>(`/api/items/${id}/assets`, { method: 'POST', body: fd });
+	},
+	processItem: (id: string) => request<ProcessingJob>(`/api/items/${id}/process`, { method: 'POST' }),
+	listCategories: () => request<{ categories: CategoryBucket[] }>('/api/categories'),
+	listCollections: () => request<Collection[]>('/api/collections'),
+	createCollection: (name: string, description = '') =>
+		request<Collection>('/api/collections', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ name, description })
+		}),
+	deleteCollection: (id: string) => request<void>(`/api/collections/${id}`, { method: 'DELETE' }),
+	getInbox: () =>
+		request<{
+			items: ItemSummary[];
+			counts: { total: number; queued_or_running: number; failed: number; needs_review: number; unavailable: number };
+		}>('/api/inbox'),
+	listJobs: () => request<ProcessingJob[]>('/api/jobs'),
+	retryJob: (jobId: string) => request<ProcessingJob>(`/api/jobs/${jobId}/retry`, { method: 'POST' }),
+	runNextJob: () => request<{ processed: boolean }>('/api/jobs/run-next', { method: 'POST' }),
+	getGraph: (params: { include_tags?: boolean; category?: string } = {}) => {
+		const sp = new URLSearchParams();
+		if (params.include_tags !== undefined) sp.set('include_tags', String(params.include_tags));
+		if (params.category) sp.set('category', params.category);
+		return request<GraphData>(`/api/graph?${sp.toString()}`);
+	},
+	createLink: (source_item_id: string, target_item_id: string, relation_type = 'related', note = '') =>
+		request<ItemLink>('/api/links', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ source_item_id, target_item_id, relation_type, note: note || null })
+		}),
+	deleteLink: (linkId: string) => request<void>(`/api/links/${linkId}`, { method: 'DELETE' }),
+	getItemMarkdown: async (id: string) => {
+		const res = await fetch(`/api/items/${id}/markdown`, { headers: authHeaders() });
+		if (!res.ok) throw new Error('Failed to load markdown');
+		return res.text();
+	}
+};

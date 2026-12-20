@@ -4,23 +4,51 @@ A local-first, cross-device **Personal Knowledge Library** that turns saved Inst
 
 ## Architecture (v1)
 
-- **Frontend:** SvelteKit (SPA mode) + TypeScript + Tailwind CSS + `shadcn-svelte` (installable PWA)
-- **Backend:** Python (3.12 via `uv`) + FastAPI + SQLAlchemy + Alembic
-- **Database & Search:** SQLite + FTS5 + local filesystem asset storage
+- **Frontend (`apps/web/`):** SvelteKit (SPA mode) + TypeScript + Tailwind CSS v4 + `@vite-pwa/sveltekit`
+- **Backend (`services/api/`):** Python 3.12 (`uv`) + FastAPI + SQLAlchemy + Alembic
+- **Database & Search:** SQLite (WAL) + FTS5 + local filesystem asset storage (`data/assets/`)
 - **Background Jobs:** SQLite-backed durable job queue + Python worker
-- **Media Acquisition:** Best-effort public fetch (`yt-dlp`, `youtube-transcript-api`, oEmbed, `trafilatura`, `ffmpeg`) with clean fallback to manual upload/paste
-- **AI / STT Layer:** Pluggable provider interface (`mock` / free-tier API during early phases; local Apple Silicon models like `Gemma 4 e4b` / `Qwen3.5 4B` + `mlx-whisper` / `parakeet-mlx` benchmarked in Phase 3)
-- **Remote & Mobile Capture:** Tailscale for private access to the Mac + lightweight free Cloudflare Worker/KV relay for always-on capture when the Mac is asleep
+- **Media Acquisition:** Best-effort public fetch (`yt-dlp`, `youtube-transcript-api`, oEmbed, `trafilatura`, `ffmpeg`) with manual screenshot/video/transcript recovery
+- **Knowledge Graph & Portability:** Interactive `/graph` mindmap + Obsidian-compatible Vault `.zip` export (`YAML frontmatter` + `[[wikilinks]]` + keyframes)
+- **Remote & Mobile Capture (`services/relay/`):** Tailscale private access + free Cloudflare Worker/KV relay + iOS Shortcut ([docs/MOBILE_CAPTURE.md](docs/MOBILE_CAPTURE.md))
+
+## Quick Start
+
+```bash
+cp .env.example .env
+
+# 1. Run database migrations & start FastAPI backend
+uv --directory services/api run alembic upgrade head
+uv --directory services/api run uvicorn app.main:app --reload
+
+# 2. Start SvelteKit PWA frontend (in another terminal)
+pnpm --dir apps/web dev
+```
+
+## Tests, Build & Utilities
+
+```bash
+# Backend tests (10/10)
+uv --directory services/api run pytest -v
+
+# Frontend typecheck & production PWA build
+pnpm --dir apps/web check && pnpm --dir apps/web build
+
+# Import official Instagram or TikTok data exports
+uv --directory services/api run python ../../scripts/import_instagram_export.py /path/to/export.zip
+uv --directory services/api run python ../../scripts/import_tiktok_export.py /path/to/tiktok_export.zip
+
+# Safe SQLite + assets backup & restore
+python3 scripts/backup_library.py backup
+python3 scripts/backup_library.py restore data/backups/kept-backup-YYYYMMDD-HHMMSS.tar.gz
+
+# Benchmark local Ollama models (when ready for AI tuning)
+uv --directory services/api run python ../../scripts/benchmark_models.py --models mock qwen3.5:4b gemma3:4b
+```
 
 ## Project Docs
 
 - [PROJECT.md](PROJECT.md) — Canonical product & engineering specification
 - [DECISIONS.md](DECISIONS.md) — Architecture Decision Records (ADRs) & local model shortlist
-- [STATUS.md](STATUS.md) — Current phase, completed milestones, and next concrete task
-
-## Quick Start (coming in Phase 1)
-
-```bash
-cp .env.example .env
-# Phase 1 will scaffold services/api (uv + FastAPI) and apps/web (pnpm + SvelteKit)
-```
+- [STATUS.md](STATUS.md) — Current milestone status and next steps
+- [docs/MOBILE_CAPTURE.md](docs/MOBILE_CAPTURE.md) — Tailscale + iOS Shortcut + Cloudflare Relay guide

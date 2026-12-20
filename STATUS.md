@@ -1,17 +1,15 @@
 # Project Status (Kept)
 
-**Current Phase:** Phase 0 — Project Setup & Baseline (Complete)
-**Next Phase:** Phase 1 — Core Library & Manual Capture
+**Current Phase:** MVP Complete (Phases 0–6 implemented; AI/STT model tuning deferred to final pass)
+**GitHub:** `dwskme/Kept` (private)
 
 ## Completed
-- Audited local MacBook specs (Apple M3 Pro, 18 GB RAM, 227 GB free SSD, macOS 26.4.1; `uv`, `node` v24, `pnpm`, `ollama`, `ffmpeg`, `git` available).
-- Completed architectural design review (`/grill-me`) and locked in v1 decisions in [DECISIONS.md](DECISIONS.md).
-- Researched laptop-class local VLM & STT candidates (`Gemma 4 e4b`, `Qwen3.5 4B` / `Qwen3-VL 8B`, `parakeet-mlx`, `mlx-whisper`) and free-tier APIs.
-- Initialized Git repository (`main`) with `.gitignore`, `.env.example`, `README.md`, `PROJECT.md`, `DECISIONS.md`, and `STATUS.md`.
+- **Phase 0:** Git repo initialized (`main`), `PROJECT.md`, `DECISIONS.md` (ADRs 001–009), `.gitignore`, `.env.example`.
+- **Phase 1–3 (Backend `services/api/`):** FastAPI + SQLAlchemy + Alembic (`0001_initial_schema`), SQLite WAL + FTS5 (`items_fts`), URL normalization + dedupe, dynamic categories/subcategories, visual-only mode (`visual_tag_only`), Knowledge Graph (`/api/graph`, `/api/links`), Obsidian Vault `.zip` export (`/api/export/obsidian`), durable SQLite job queue + restart-safe worker, best-effort media pipeline (`yt-dlp`, `youtube-transcript-api`, oEmbed, `trafilatura`, `ffmpeg`), and pluggable AI/STT providers (`mock` default; `ollama`, `openai_compatible`, `mlx_whisper`, `parakeet_mlx`, `groq` ready).
+- **Phase 4 (Scripts):** Tolerant Instagram & TikTok official export importers (`scripts/import_instagram_export.py`, `scripts/import_tiktok_export.py`), safe SQLite + assets backup/restore (`scripts/backup_library.py`), and model benchmark harness (`scripts/benchmark_models.py`, verified on `gemma3:4b` and `qwen3.5:4b`).
+- **Phase 5–6 (Frontend & Mobile):** SvelteKit SPA + Tailwind v4 + `@vite-pwa/sveltekit` (`apps/web/`) with Library, Item Detail (3-layer view + manual recovery), Inbox, interactive SVG Knowledge Graph (`/graph`), Collections, Settings, offline capture queue (`offlineQueue.ts`), Cloudflare Worker + KV capture relay (`services/relay/`), and mobile capture guide (`docs/MOBILE_CAPTURE.md`).
 
-## Next Concrete Tasks (Phase 1)
-1. Scaffold `services/api` with `uv` (Python 3.12), FastAPI, SQLAlchemy, Alembic, SQLite + FTS5, and initial migrations.
-2. Implement core REST API: items CRUD, manual URL/note capture, URL normalization + duplicate detection, local asset upload/serving, tags, collections, and FTS5 search + filters.
-3. Scaffold `apps/web` with SvelteKit (SPA mode), Tailwind CSS, and `shadcn-svelte`.
-4. Build core UI: Library (search + filters), Capture/Add modal, Item Detail (3-layer view + inline edit), and Collections.
-5. Write backend `pytest` tests for capture, deduplication, FTS5 search, and availability states.
+## Next Pass (When Ready for AI Tuning)
+1. Collect 30–50 representative real saved clips (recipes, football drills, fitness, speaking, tech).
+2. Benchmark `gemma4:e4b`, `qwen3.5:4b`, `qwen3-vl:8b`, `parakeet-mlx`, and `mlx-whisper` via `scripts/benchmark_models.py`.
+3. Switch `AI_PROVIDER=ollama` / `STT_PROVIDER=mlx_whisper` (or `parakeet_mlx`) in `.env`.

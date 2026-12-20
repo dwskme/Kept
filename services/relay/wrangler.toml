@@ -1,0 +1,9 @@
+name = "kept-capture-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Create KV namespace with: wrangler kv namespace create KEPT_QUEUE
+# Then replace the id below before running `wrangler deploy`.
+[[kv_namespaces]]
+binding = "KEPT_QUEUE"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

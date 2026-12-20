@@ -98,6 +98,8 @@ export interface ItemSummary {
 	source_availability: string;
 	preservation_mode: string;
 	processing_status: string;
+	processing_stage?: string | null;
+	processing_progress: number;
 	review_status: string;
 	user_status: string;
 	rating?: number | null;
@@ -138,6 +140,7 @@ export interface Collection {
 	description: string;
 	color?: string | null;
 	item_count: number;
+	preview_thumbnails: string[];
 	created_at: string;
 }
 
@@ -280,7 +283,22 @@ export const api = {
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ name, description })
 		}),
+	updateCollection: (id: string, payload: { name?: string; description?: string }) =>
+		request<Collection>(`/api/collections/${id}`, {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	autoCollections: () =>
+		request<{ created: number; updated: number; collections: Collection[] }>('/api/collections/auto', {
+			method: 'POST'
+		}),
+	addItemToCollection: (collectionId: string, itemId: string) =>
+		request<void>(`/api/collections/${collectionId}/items/${itemId}`, { method: 'POST' }),
+	removeItemFromCollection: (collectionId: string, itemId: string) =>
+		request<void>(`/api/collections/${collectionId}/items/${itemId}`, { method: 'DELETE' }),
 	deleteCollection: (id: string) => request<void>(`/api/collections/${id}`, { method: 'DELETE' }),
+	getRelatedItems: (id: string, limit = 8) => request<ItemSummary[]>(`/api/items/${id}/related?limit=${limit}`),
 	getInbox: () =>
 		request<{
 			items: ItemSummary[];

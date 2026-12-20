@@ -2,31 +2,92 @@
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
-	import { LayoutGrid, FolderKanban, Network, Settings, WifiOff, RefreshCw, Sun, Moon } from 'lucide-svelte';
-	import { api } from '$lib/api';
+	import {
+		LayoutGrid,
+		FolderKanban,
+		Network,
+		Settings,
+		Plus,
+		Palette,
+		WifiOff,
+		RefreshCw,
+		Loader2
+	} from 'lucide-svelte';
+	import { api, type ItemSummary } from '$lib/api';
 	import { flushOfflineCaptures, getPendingCaptures } from '$lib/offlineQueue';
 	import CaptureModal from '$lib/components/CaptureModal.svelte';
 
 	let { children } = $props();
 
+	const THEMES = [
+		{ id: 'atelier', label: 'Atelier' },
+		{ id: 'midnight', label: 'Midnight' },
+		{ id: 'matcha', label: 'Matcha' },
+		{ id: 'sunset', label: 'Sunset' }
+	] as const;
+
+	let themeIndex = $state(0);
 	let showCapture = $state(false);
 	let isOffline = $state(false);
 	let pendingCount = $state(0);
 	let syncing = $state(false);
-	let darkMode = $state(false);
 
-	const navItems = [
-		{ href: '/', label: 'Feed', icon: LayoutGrid },
-		{ href: '/collections', label: 'Collections', icon: FolderKanban },
-		{ href: '/graph', label: 'Graph', icon: Network },
-		{ href: '/settings', label: 'Settings', icon: Settings }
-	];
+	// Real-time background processing tracker
+	let activeItems = $state<ItemSummary[]>([]);
+	let wasActive = false;
+	let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-	function toggleTheme() {
-		darkMode = !darkMode;
-		const next = darkMode ? 'dark' : 'light';
-		document.documentElement.dataset.mode = next;
+	const currentTheme = $derived(THEMES[themeIndex]);
+
+	function cycleTheme() {
+		themeIndex = (themeIndex + 1) % THEMES.length;
+		const next = THEMES[themeIndex].id;
+		document.documentElement.dataset.theme = next;
 		localStorage.setItem('kept_theme', next);
+	}
+
+	function stageLabel(stage?: string | null): string {
+		switch (stage) {
+			case 'queued':
+				return 'Queued';
+			case 'source_check':
+				return 'Fetching link';
+			case 'keyframes':
+				return 'Sampling visuals';
+			case 'transcription':
+				return 'Transcribing audio';
+			case 'extraction':
+				return 'Extracting gist';
+			default:
+				return 'Processing';
+		}
+	}
+
+	async function pollProcessing() {
+		try {
+			const ib = await api.getInbox();
+			const active = ib.items.filter(
+				(i) => i.processing_status === 'queued' || i.processing_status === 'running'
+			);
+			activeItems = active;
+			if (wasActive && active.length === 0) {
+				window.dispatchEvent(new CustomEvent('kept:refresh'));
+			}
+			wasActive = active.length > 0;
+			if (active.length === 0 && pollTimer) {
+				clearInterval(pollTimer);
+				pollTimer = null;
+			}
+		} catch {
+			// Ignore transient poll errors
+		}
+	}
+
+	function startFastPolling() {
+		pollProcessing();
+		if (!pollTimer) {
+			pollTimer = setInterval(pollProcessing, 1400);
+		}
 	}
 
 	async function checkConnectivityAndFlush() {
@@ -39,6 +100,7 @@
 				await flushOfflineCaptures();
 				pendingCount = getPendingCaptures().length;
 				syncing = false;
+				startFastPolling();
 			}
 		} catch {
 			isOffline = true;
@@ -47,8 +109,11 @@
 
 	onMount(() => {
 		const saved = localStorage.getItem('kept_theme');
-		darkMode = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+		const idx = THEMES.findIndex((t) => t.id === saved);
+		if (idx >= 0) themeIndex = idx;
+
 		checkConnectivityAndFlush();
+		pollProcessing();
 
 		const onOnline = () => checkConnectivityAndFlush();
 		const onOffline = () => {
@@ -57,146 +122,216 @@
 		const onOpenCapture = () => {
 			showCapture = true;
 		};
+		const onProcessingStarted = () => startFastPolling();
+
 		window.addEventListener('online', onOnline);
 		window.addEventListener('offline', onOffline);
 		window.addEventListener('kept:open-capture', onOpenCapture);
-		const timer = setInterval(checkConnectivityAndFlush, 20000);
+		window.addEventListener('kept:processing-started', onProcessingStarted);
+		const slowTimer = setInterval(() => {
+			checkConnectivityAndFlush();
+			pollProcessing();
+		}, 15000);
+
 		return () => {
 			window.removeEventListener('online', onOnline);
 			window.removeEventListener('offline', onOffline);
 			window.removeEventListener('kept:open-capture', onOpenCapture);
-			clearInterval(timer);
+			window.removeEventListener('kept:processing-started', onProcessingStarted);
+			clearInterval(slowTimer);
+			if (pollTimer) clearInterval(pollTimer);
 		};
 	});
+
+	const leadActive = $derived(activeItems[0] ?? null);
 </script>
 
-<div class="min-h-screen flex flex-col md:flex-row">
-	<!-- Desktop Left Navigation Rail -->
-	<aside
-		class="hidden md:flex md:w-48 md:flex-col md:fixed md:inset-y-0 border-r px-3 py-6 justify-between"
-		style="background-color: var(--bg-surface); border-color: var(--border);"
+<div class="min-h-screen flex flex-col">
+	<!-- Sidebar-Free Sticky Floating Glass Top Bar -->
+	<header
+		class="sticky top-0 z-30 glass-bar border-b"
+		style="border-color: var(--border);"
 	>
-		<div class="space-y-6">
-			<div class="px-3">
-				<a href="/" class="text-xl font-semibold tracking-tight" style="color: var(--text-ink);">
-					Kept
-				</a>
-			</div>
+		<div class="kept-container px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+			<a href="/" class="text-lg font-semibold tracking-tight shrink-0" style="color: var(--text-ink); text-decoration: none;">
+				Kept
+			</a>
 
-			<nav class="space-y-1" aria-label="Primary">
-				{#each navItems as item}
+			<!-- Desktop Center Segmented Pill Nav -->
+			<nav
+				class="hidden md:flex items-center gap-1 p-1 rounded-full"
+				style="background-color: var(--bg-subtle);"
+				aria-label="Primary"
+			>
+				{#each [
+					{ href: '/', label: 'Feed', icon: LayoutGrid },
+					{ href: '/collections', label: 'Boards', icon: FolderKanban },
+					{ href: '/graph', label: 'Graph', icon: Network }
+				] as item}
 					{@const active = $page.url.pathname === item.href || (item.href !== '/' && $page.url.pathname.startsWith(item.href))}
 					{@const Icon = item.icon}
 					<a
 						href={item.href}
-						class="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium"
+						class="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-medium"
 						style="
-							background-color: {active ? 'var(--accent-soft)' : 'transparent'};
-							color: {active ? 'var(--accent)' : 'var(--text-muted)'};
+							background-color: {active ? 'var(--bg-surface)' : 'transparent'};
+							color: {active ? 'var(--text-ink)' : 'var(--text-muted)'};
+							box-shadow: {active ? 'var(--card-shadow)' : 'none'};
+							text-decoration: none;
 						"
 					>
-						<Icon size={18} />
+						<Icon size={14} />
 						<span>{item.label}</span>
 					</a>
 				{/each}
 			</nav>
-		</div>
 
-		<div class="px-2 flex items-center justify-between">
-			<span class="text-xs" style="color: var(--text-muted);">Local-first</span>
-			<button
-				type="button"
-				onclick={toggleTheme}
-				class="p-2 rounded-lg border cursor-pointer"
-				style="border-color: var(--border); color: var(--text-muted);"
-				aria-label="Toggle light or dark mode"
-				title="Toggle light/dark mode"
-			>
-				{#if darkMode}
-					<Sun size={15} />
-				{:else}
-					<Moon size={15} />
-				{/if}
-			</button>
-		</div>
-	</aside>
+			<!-- Right Actions: 1-Tap Theme Switcher + Settings + Desktop Quick Save -->
+			<div class="flex items-center gap-2 shrink-0">
+				<button
+					type="button"
+					onclick={cycleTheme}
+					class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border cursor-pointer"
+					style="background-color: var(--bg-surface); border-color: var(--border); color: var(--text-ink);"
+					title="Switch theme ({currentTheme.label})"
+					aria-label="Switch theme"
+				>
+					<Palette size={14} style="color: var(--accent);" />
+					<span>{currentTheme.label}</span>
+				</button>
 
-	<!-- Main Content Area -->
-	<div class="flex-1 md:pl-48 flex flex-col min-h-screen pb-24 md:pb-8">
-		{#if isOffline || pendingCount > 0}
-			<div
-				class="px-4 py-2 text-xs flex items-center justify-between border-b"
-				style="background-color: var(--warning-soft); border-color: var(--border); color: var(--warning);"
-			>
-				<div class="flex items-center gap-2">
-					<WifiOff size={14} />
-					<span>
-						{#if isOffline}
-							Mac offline — reading cached items. Captures queue locally.
-						{:else if syncing}
-							Syncing {pendingCount} queued capture(s)...
-						{:else}
-							{pendingCount} capture(s) waiting to sync.
-						{/if}
-					</span>
-				</div>
-				{#if !isOffline && pendingCount > 0}
-					<button
-						type="button"
-						class="inline-flex items-center gap-1 underline font-medium cursor-pointer"
-						onclick={checkConnectivityAndFlush}
-					>
-						<RefreshCw size={12} />
-						Sync
-					</button>
+				<a
+					href="/settings"
+					class="p-2 rounded-full border inline-flex items-center justify-center"
+					style="
+						background-color: {$page.url.pathname.startsWith('/settings') ? 'var(--accent-soft)' : 'var(--bg-surface)'};
+						border-color: var(--border);
+						color: {$page.url.pathname.startsWith('/settings') ? 'var(--accent)' : 'var(--text-muted)'};
+					"
+					aria-label="Settings"
+					title="Settings & Queue"
+				>
+					<Settings size={16} />
+				</a>
+			</div>
+		</div>
+	</header>
+
+	{#if isOffline || pendingCount > 0}
+		<div
+			class="px-4 py-2 text-xs flex items-center justify-between border-b"
+			style="background-color: var(--warning-soft); border-color: var(--border); color: var(--warning);"
+		>
+			<div class="flex items-center gap-2">
+				<WifiOff size={14} />
+				<span>
+					{#if isOffline}
+						Mac offline — reading cached items. Captures queue locally.
+					{:else if syncing}
+						Syncing {pendingCount} queued capture(s)...
+					{:else}
+						{pendingCount} capture(s) waiting to sync.
+					{/if}
+				</span>
+			</div>
+			{#if !isOffline && pendingCount > 0}
+				<button
+					type="button"
+					class="inline-flex items-center gap-1 underline font-medium cursor-pointer"
+					onclick={checkConnectivityAndFlush}
+				>
+					<RefreshCw size={12} /> Sync
+				</button>
+			{/if}
+		</div>
+	{/if}
+
+	<!-- Full-Width Visual Canvas -->
+	<main class="flex-1 px-3.5 py-4 sm:px-6 sm:py-6 pb-28 md:pb-12 kept-container w-full">
+		{@render children()}
+	</main>
+
+	<!-- Real-Time Processing Progress Pill (non-overlapping on mobile & desktop) -->
+	{#if leadActive}
+		<div
+			class="fixed bottom-20 inset-x-3 sm:inset-x-auto sm:bottom-6 sm:right-6 sm:w-80 z-40 glass-bar rounded-2xl p-3.5 border space-y-2"
+			style="border-color: var(--border); box-shadow: var(--card-shadow-hover);"
+			role="status"
+			aria-live="polite"
+		>
+			<div class="flex items-center justify-between gap-2 text-xs">
+				<span class="inline-flex items-center gap-1.5 font-medium truncate" style="color: var(--text-ink);">
+					<Loader2 size={13} class="animate-spin shrink-0" style="color: var(--accent);" />
+					<span class="truncate">{leadActive.title}</span>
+				</span>
+				<span class="shrink-0 font-medium" style="color: var(--accent);">
+					{leadActive.processing_progress}%
+				</span>
+			</div>
+			<div class="w-full h-1.5 rounded-full overflow-hidden" style="background-color: var(--bg-subtle);">
+				<div
+					class="h-full rounded-full"
+					style="width: {leadActive.processing_progress}%; background-color: var(--accent); transition: width 300ms ease;"
+				></div>
+			</div>
+			<div class="flex items-center justify-between text-xs" style="color: var(--text-muted);">
+				<span>{stageLabel(leadActive.processing_stage)}</span>
+				{#if activeItems.length > 1}
+					<span>+{activeItems.length - 1} in queue</span>
 				{/if}
 			</div>
-		{/if}
+		</div>
+	{/if}
 
-		<!-- Mobile Top Bar -->
-		<header
-			class="md:hidden flex items-center justify-between px-4 py-3 border-b sticky top-0 z-20"
-			style="background-color: var(--bg-surface); border-color: var(--border);"
-		>
-			<a href="/" class="text-lg font-semibold" style="color: var(--text-ink);">Kept</a>
-			<button
-				type="button"
-				onclick={toggleTheme}
-				class="p-2 rounded-lg border cursor-pointer"
-				style="border-color: var(--border); color: var(--text-muted);"
-				aria-label="Toggle light or dark mode"
-			>
-				{#if darkMode}
-					<Sun size={16} />
-				{:else}
-					<Moon size={16} />
-				{/if}
-			</button>
-		</header>
-
-		<main class="flex-1 px-4 py-5 md:px-7 md:py-6 kept-container w-full">
-			{@render children()}
-		</main>
-	</div>
-
-	<!-- Mobile Bottom Navigation -->
+	<!-- Mobile Floating Glass Bottom Dock (Thumb-Zone First) -->
 	<nav
-		class="md:hidden fixed bottom-0 inset-x-0 border-t flex justify-around py-1.5 z-20"
-		style="background-color: var(--bg-surface); border-color: var(--border); padding-bottom: max(0.375rem, env(safe-area-inset-bottom));"
+		class="md:hidden fixed bottom-3 inset-x-3 z-30 glass-bar border rounded-2xl flex items-center justify-around px-2 py-1.5"
+		style="border-color: var(--border); box-shadow: var(--card-shadow-hover); padding-bottom: max(0.375rem, env(safe-area-inset-bottom));"
 		aria-label="Mobile Navigation"
 	>
-		{#each navItems as item}
-			{@const active = $page.url.pathname === item.href || (item.href !== '/' && $page.url.pathname.startsWith(item.href))}
-			{@const Icon = item.icon}
-			<a
-				href={item.href}
-				class="flex flex-col items-center justify-center gap-0.5 px-3 min-h-[44px] text-xs"
-				style="color: {active ? 'var(--accent)' : 'var(--text-muted)'};"
-			>
-				<Icon size={19} />
-				<span>{item.label}</span>
-			</a>
-		{/each}
+		<a
+			href="/"
+			class="flex flex-col items-center justify-center min-w-[48px] min-h-[44px] text-xs"
+			style="color: {$page.url.pathname === '/' ? 'var(--accent)' : 'var(--text-muted)'}; text-decoration: none;"
+		>
+			<LayoutGrid size={19} />
+			<span>Feed</span>
+		</a>
+		<a
+			href="/collections"
+			class="flex flex-col items-center justify-center min-w-[48px] min-h-[44px] text-xs"
+			style="color: {$page.url.pathname.startsWith('/collections') ? 'var(--accent)' : 'var(--text-muted)'}; text-decoration: none;"
+		>
+			<FolderKanban size={19} />
+			<span>Boards</span>
+		</a>
+
+		<button
+			type="button"
+			onclick={() => (showCapture = true)}
+			class="w-11 h-11 rounded-full flex items-center justify-center cursor-pointer"
+			style="background-color: var(--accent); color: var(--accent-ink); box-shadow: var(--card-shadow);"
+			aria-label="Save link or note"
+		>
+			<Plus size={20} />
+		</button>
+
+		<a
+			href="/graph"
+			class="flex flex-col items-center justify-center min-w-[48px] min-h-[44px] text-xs"
+			style="color: {$page.url.pathname.startsWith('/graph') ? 'var(--accent)' : 'var(--text-muted)'}; text-decoration: none;"
+		>
+			<Network size={19} />
+			<span>Graph</span>
+		</a>
+		<a
+			href="/settings"
+			class="flex flex-col items-center justify-center min-w-[48px] min-h-[44px] text-xs"
+			style="color: {$page.url.pathname.startsWith('/settings') ? 'var(--accent)' : 'var(--text-muted)'}; text-decoration: none;"
+		>
+			<Settings size={19} />
+			<span>Settings</span>
+		</a>
 	</nav>
 </div>
 
@@ -205,6 +340,7 @@
 		onclose={() => (showCapture = false)}
 		oncaptured={() => {
 			pendingCount = getPendingCaptures().length;
+			startFastPolling();
 			window.dispatchEvent(new CustomEvent('kept:refresh'));
 		}}
 	/>

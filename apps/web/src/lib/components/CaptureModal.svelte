@@ -112,7 +112,8 @@
 	aria-modal="true"
 	aria-label="Quick Save"
 >
-	<div class="surface-card w-full sm:max-w-md p-5 sm:p-6 space-y-4 rounded-t-2xl sm:rounded-2xl max-h-[92vh] overflow-y-auto">
+	<div class="surface-card w-full sm:max-w-md p-5 sm:p-6 space-y-4 rounded-t-3xl sm:rounded-2xl max-h-[88vh] overflow-y-auto">
+		<div class="sm:hidden w-10 h-1 rounded-full mx-auto mb-1" style="background-color: var(--border);"></div>
 		<div class="flex items-center justify-between">
 			<h2 class="text-base font-semibold" style="color: var(--text-ink);">Save to Kept</h2>
 			<button type="button" class="p-1.5 rounded-lg cursor-pointer" onclick={onclose} aria-label="Close">

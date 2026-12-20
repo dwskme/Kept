@@ -8,7 +8,7 @@
 		RefreshCw,
 		Trash2
 	} from 'lucide-svelte';
-	import { api, type CategoryBucket, type ItemSummary } from '$lib/api';
+	import { api, withAuthToken, type CategoryBucket, type ItemSummary } from '$lib/api';
 
 	let items = $state<ItemSummary[]>([]);
 	let categories = $state<CategoryBucket[]>([]);
@@ -286,7 +286,7 @@
 						{#if item.thumbnail_url}
 							<div class="relative w-full overflow-hidden" style="background-color: var(--bg-subtle);">
 								<img
-									src={item.thumbnail_url}
+									src={withAuthToken(item.thumbnail_url)}
 									alt={item.title}
 									class="w-full object-cover {isVertical ? 'aspect-[4/5]' : 'aspect-video'} group-hover:scale-[1.03]"
 									style="transition: transform 240ms ease;"

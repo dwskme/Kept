@@ -1,57 +1,46 @@
 # Kept
 
-A local-first, cross-device **Personal Knowledge Library** that turns saved Instagram Reels, TikToks, YouTube videos, web links, screenshots, and notes into durable, searchable knowledge capsules — preserved even if the original social-media post is deleted or goes private.
+> A local-first, multi-user **Personal Knowledge Library** that turns saved Instagram Reels, TikToks, YouTube videos, web links, and notes into a visual, searchable knowledge archive — running on your own Apple Silicon Mac with zero paid AI API dependencies.
 
-## Architecture (v1)
+## Highlights
 
-- **Frontend (`apps/web/`):** SvelteKit (SPA mode) + TypeScript + Tailwind CSS v4 + `@vite-pwa/sveltekit`
-- **Backend (`services/api/`):** Python 3.12 (`uv`) + FastAPI + SQLAlchemy + Alembic
-- **Database & Search:** SQLite (WAL) + FTS5 + local filesystem asset storage (`data/assets/`)
-- **Background Jobs:** SQLite-backed durable job queue + Python worker
-- **Media Acquisition:** Best-effort public fetch (`yt-dlp`, `youtube-transcript-api`, oEmbed, `trafilatura`, `ffmpeg`) with manual screenshot/video/transcript recovery
-- **Knowledge Graph & Portability:** Interactive `/graph` mindmap + Obsidian-compatible Vault `.zip` export (`YAML frontmatter` + `[[wikilinks]]` + keyframes)
-- **Remote & Mobile Capture (`services/relay/`):** Tailscale private access + free Cloudflare Worker/KV relay + iOS Shortcut ([docs/MOBILE_CAPTURE.md](docs/MOBILE_CAPTURE.md))
+- **Visual-First, Mobile-First UI:** Sidebar-free floating glass navigation, Pinterest/Cosmos-style masonry feed, 2×2 mosaic Boards with drag-and-drop & auto-organization, YouTube-style Watch/Detail view with a collapsible Related sidebar, and an interactive Knowledge Graph (`/graph`).
+- **4 Switchable Themes:** `Atelier` (Warm Gallery), `Midnight` (Cinema Dark), `Matcha` (Botanical), and `Sunset` (Warm Dusk).
+- **100% Local AI & Speech-to-Text:** Powered by **Ollama** (`gemma3:4b`, `qwen3.5:4b`, etc.) + **MLX Whisper** (`mlx-whisper` on Apple Silicon Metal), with a hardened Master Prompt (anti-hook & prompt-injection guardrails) and an in-app model switcher.
+- **Multi-Account Hosting with Zero-Content Privacy:** Share your Mac-hosted instance with friends or family via Tailscale. Every account has strict per-user data isolation; the instance owner's Admin dashboard shows **only** aggregate item counts, queue status, and storage bytes — never anyone's saved links or notes.
+- **Portable & Durable:** SQLite (WAL + FTS5) + local filesystem assets, tolerant Instagram/TikTok export importers, safe online SQLite+assets backup/restore, and 1-click **Obsidian Vault (`.zip`)** export.
 
-## Quick Start (v1.0.0)
+## Quick Start
 
-### Single-process production mode (recommended for daily & Tailscale use)
 ```bash
 cp .env.example .env
-./scripts/start_kept.sh              # Localhost: http://127.0.0.1:8000
-./scripts/start_kept.sh --tailscale  # Private tailnet: http://<mac-tailscale-ip>:8000
+./scripts/start_kept.sh              # Local Mac: http://127.0.0.1:8000
+./scripts/start_kept.sh --tailscale  # Share privately on Tailscale: http://<mac-ip>:8000
 ```
 
-### Two-process dev mode
-```bash
-uv --directory services/api run alembic upgrade head
-uv --directory services/api run uvicorn app.main:app --reload
-pnpm --dir apps/web dev
-```
+On first visit, Kept guides you through creating the **Owner (Admin)** account. From **Settings**, you can create accounts for friends/family, toggle self-signup, switch local Ollama models, or export your Obsidian vault.
 
-## Tests, Build & Utilities
+## Architecture
+
+- **`apps/web/`**: SvelteKit (SPA mode) + TypeScript + Tailwind CSS v4 + `@vite-pwa/sveltekit` (installable PWA + Android Web Share Target)
+- **`services/api/`**: Python 3.12 (`uv`) + FastAPI + SQLAlchemy + Alembic + SQLite FTS5 + durable background job worker
+- **`services/relay/`**: Optional free Cloudflare Worker + KV capture relay
+- **`scripts/`**: `start_kept.sh`, `import_instagram_export.py`, `import_tiktok_export.py`, `backup_library.py`, `benchmark_models.py`
+
+## Development & Verification
 
 ```bash
-# Backend tests (10/10)
+# Backend tests & lint
 uv --directory services/api run pytest -v
+uv --directory services/api run ruff check app tests
 
 # Frontend typecheck & production PWA build
 pnpm --dir apps/web check && pnpm --dir apps/web build
-
-# Import official Instagram or TikTok data exports
-uv --directory services/api run python ../../scripts/import_instagram_export.py /path/to/export.zip
-uv --directory services/api run python ../../scripts/import_tiktok_export.py /path/to/tiktok_export.zip
-
-# Safe SQLite + assets backup & restore
-python3 scripts/backup_library.py backup
-python3 scripts/backup_library.py restore data/backups/kept-backup-YYYYMMDD-HHMMSS.tar.gz
-
-# Benchmark local Ollama models (when ready for AI tuning)
-uv --directory services/api run python ../../scripts/benchmark_models.py --models mock qwen3.5:4b gemma3:4b
 ```
 
-## Project Docs
+## Documentation
 
 - [PROJECT.md](PROJECT.md) — Canonical product & engineering specification
-- [DECISIONS.md](DECISIONS.md) — Architecture Decision Records (ADRs) & local model shortlist
-- [STATUS.md](STATUS.md) — Current milestone status and next steps
-- [docs/MOBILE_CAPTURE.md](docs/MOBILE_CAPTURE.md) — Tailscale + iOS Shortcut + Cloudflare Relay guide
+- [DECISIONS.md](DECISIONS.md) — Architecture Decision Records (ADRs)
+- [STATUS.md](STATUS.md) — Current milestone status
+- [docs/MOBILE_CAPTURE.md](docs/MOBILE_CAPTURE.md) — Private Telegram Bot, Android PWA Share Target, and Tailscale guide

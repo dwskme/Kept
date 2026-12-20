@@ -5,7 +5,7 @@ import hashlib
 import json
 import logging
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -38,7 +38,7 @@ logger = logging.getLogger("kept.worker")
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _log_event(db: Session, item_id: str, job_id: str, stage: str, status: str, message: str, meta: dict | None = None) -> None:
@@ -400,5 +400,5 @@ async def worker_loop(stop_event: asyncio.Event, poll_interval: float = 0.8) -> 
         if not did_work:
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=poll_interval)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass

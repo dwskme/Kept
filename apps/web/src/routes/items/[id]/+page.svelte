@@ -18,7 +18,7 @@
 		X,
 		AlertTriangle
 	} from 'lucide-svelte';
-	import { api, type Collection, type ItemDetail, type ItemSummary } from '$lib/api';
+	import { api, withAuthToken, type Collection, type ItemDetail, type ItemSummary } from '$lib/api';
 
 	let item = $state<ItemDetail | null>(null);
 	let related = $state<ItemSummary[]>([]);
@@ -359,7 +359,7 @@
 			{#if item.thumbnail_url}
 				<div class="rounded-2xl overflow-hidden tactile-card" style="background-color: var(--bg-subtle);">
 					<img
-						src={item.thumbnail_url}
+						src={withAuthToken(item.thumbnail_url)}
 						alt={item.title}
 						class="w-full max-h-[440px] object-contain mx-auto"
 					/>
@@ -516,7 +516,7 @@
 							>
 								<div class="w-24 h-16 rounded-lg overflow-hidden shrink-0" style="background-color: var(--bg-subtle);">
 									{#if rel.thumbnail_url}
-										<img src={rel.thumbnail_url} alt={rel.title} class="w-full h-full object-cover" loading="lazy" />
+										<img src={withAuthToken(rel.thumbnail_url)} alt={rel.title} class="w-full h-full object-cover" loading="lazy" />
 									{:else}
 										<div class="w-full h-full flex items-center justify-center text-xs px-1 text-center" style="color: var(--accent);">
 											{rel.category}
@@ -646,7 +646,7 @@
 
 				<!-- Export & Source Metadata -->
 				<div class="pt-4 border-t space-y-2.5 text-xs" style="border-color: var(--border); color: var(--text-muted);">
-					<a href="/api/export/obsidian?item_id={item.id}" class="btn-secondary w-full inline-flex items-center justify-center gap-1.5" style="text-decoration: none;">
+					<a href={withAuthToken(`/api/export/obsidian?item_id=${item.id}`)} class="btn-secondary w-full inline-flex items-center justify-center gap-1.5" style="text-decoration: none;">
 						<Download size={13} /> Export Obsidian ZIP
 					</a>
 					{#if item.original_caption}

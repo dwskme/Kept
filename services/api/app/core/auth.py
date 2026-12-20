@@ -6,7 +6,7 @@ import hmac
 import json
 import os
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Depends, Header, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -52,7 +52,7 @@ def create_access_token(user_id: str, role: str, expires_days: int = 30) -> str:
     payload = {
         "sub": user_id,
         "role": role,
-        "exp": int((datetime.now(timezone.utc) + timedelta(days=expires_days)).timestamp()),
+        "exp": int((datetime.now(UTC) + timedelta(days=expires_days)).timestamp()),
     }
     body = base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii").rstrip("=")
     sig = hmac.new(_get_signing_secret(), body.encode("ascii"), hashlib.sha256).digest()
@@ -69,7 +69,7 @@ def decode_access_token(token: str) -> dict | None:
             return None
         padded = body + "=" * (-len(body) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
-        if int(payload.get("exp", 0)) < int(datetime.now(timezone.utc).timestamp()):
+        if int(payload.get("exp", 0)) < int(datetime.now(UTC).timestamp()):
             return None
         return payload
     except Exception:
@@ -116,7 +116,7 @@ def get_current_user(
         if payload and payload.get("sub"):
             user = db.get(User, payload["sub"])
             if user and user.is_active:
-                user.last_active_at = datetime.now(timezone.utc)
+                user.last_active_at = datetime.now(UTC)
                 db.commit()
                 return user
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired session")

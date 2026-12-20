@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+
 import httpx
 from sqlalchemy.orm import Session
 
@@ -65,8 +66,7 @@ def poll_telegram_once(
         if not isinstance(upd, dict):
             continue
         upd_id = int(upd.get("update_id", 0))
-        if upd_id > max_update_id:
-            max_update_id = upd_id
+        max_update_id = max(max_update_id, upd_id)
 
         msg = upd.get("message") or upd.get("edited_message")
         if not isinstance(msg, dict):

@@ -62,8 +62,7 @@ def normalize_url(raw_url: str) -> ParsedURL:
     parsed = urlparse(cleaned)
     scheme = (parsed.scheme or "https").lower()
     netloc = parsed.netloc.lower()
-    if netloc.startswith("www."):
-        netloc = netloc[4:]
+    netloc = netloc.removeprefix("www.")
 
     # Strip known tracking query params while preserving meaningful ones (like YouTube ?v=)
     filtered_qs = [

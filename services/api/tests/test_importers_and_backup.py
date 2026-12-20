@@ -10,14 +10,14 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from backup_library import create_backup, restore_backup  # noqa: E402
-from import_instagram_export import import_instagram_payloads  # noqa: E402
-from import_tiktok_export import import_tiktok_payloads  # noqa: E402
+from backup_library import create_backup, restore_backup
+from import_instagram_export import import_instagram_payloads
+from import_tiktok_export import import_tiktok_payloads
 
-from app.db.base import Base  # noqa: E402
-from app.db.fts import ensure_fts_table  # noqa: E402
-from app.db.session import create_sqlite_engine  # noqa: E402
-from app.models.entities import Item  # noqa: E402
+from app.db.base import Base
+from app.db.fts import ensure_fts_table
+from app.db.session import create_sqlite_engine
+from app.models.entities import Item
 
 
 def _make_session(tmp_path: Path):

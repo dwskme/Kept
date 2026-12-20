@@ -10,7 +10,7 @@
 		X,
 		GripVertical
 	} from 'lucide-svelte';
-	import { api, type Collection, type ItemSummary } from '$lib/api';
+	import { api, withAuthToken, type Collection, type ItemSummary } from '$lib/api';
 
 	let collections = $state<Collection[]>([]);
 	let allItems = $state<ItemSummary[]>([]);
@@ -190,7 +190,7 @@
 						{#each [0, 1, 2, 3] as idx}
 							{#if col.preview_thumbnails[idx]}
 								<img
-									src={col.preview_thumbnails[idx]}
+									src={withAuthToken(col.preview_thumbnails[idx])}
 									alt={col.name}
 									class="w-full h-full object-cover"
 									loading="lazy"
@@ -237,7 +237,7 @@
 									<button type="button" class="p-1 opacity-70 hover:opacity-100 cursor-pointer" onclick={() => startRename(col)} aria-label="Rename board">
 										<Pencil size={12} />
 									</button>
-									<a href="/api/export/obsidian?collection_id={col.id}" class="p-1 opacity-70 hover:opacity-100" aria-label="Export board">
+									<a href={withAuthToken(`/api/export/obsidian?collection_id=${col.id}`)} class="p-1 opacity-70 hover:opacity-100" aria-label="Export board">
 										<Download size={12} />
 									</a>
 									<button type="button" class="p-1 opacity-70 hover:opacity-100 cursor-pointer" style="color: var(--danger);" onclick={() => handleDelete(col.id)} aria-label="Delete board">
@@ -280,7 +280,7 @@
 								<div class="flex items-center gap-2.5 min-w-0">
 									<GripVertical size={14} class="hidden sm:block shrink-0 cursor-grab" style="color: var(--text-muted);" />
 									{#if item.thumbnail_url}
-										<img src={item.thumbnail_url} alt={item.title} class="w-10 h-10 rounded-lg object-cover shrink-0" />
+										<img src={withAuthToken(item.thumbnail_url)} alt={item.title} class="w-10 h-10 rounded-lg object-cover shrink-0" />
 									{/if}
 									<a href="/items/{item.id}" class="text-xs font-medium truncate underline" style="color: var(--text-ink);">
 										{item.title}
@@ -322,7 +322,7 @@
 								<div class="flex items-center gap-2.5 min-w-0">
 									<GripVertical size={14} class="hidden sm:block shrink-0 cursor-grab" style="color: var(--text-muted);" />
 									{#if item.thumbnail_url}
-										<img src={item.thumbnail_url} alt={item.title} class="w-10 h-10 rounded-lg object-cover shrink-0" />
+										<img src={withAuthToken(item.thumbnail_url)} alt={item.title} class="w-10 h-10 rounded-lg object-cover shrink-0" />
 									{/if}
 									<a href="/items/{item.id}" class="text-xs font-medium truncate underline" style="color: var(--text-ink);">
 										{item.title}

@@ -185,8 +185,67 @@ export interface SuggestResponse {
 	existing_tags: string[];
 }
 
+export interface UserProfile {
+	id: string;
+	username: string;
+	display_name: string;
+	role: 'admin' | 'member';
+	is_active: boolean;
+	created_at: string;
+	last_active_at?: string | null;
+}
+
+export interface AdminUserUsage {
+	id: string;
+	username: string;
+	display_name: string;
+	role: string;
+	is_active: boolean;
+	last_active_at?: string | null;
+	total_items: number;
+	queued_jobs: number;
+	running_jobs: number;
+	completed_jobs: number;
+	failed_jobs: number;
+	storage_bytes: number;
+}
+
+export interface AdminUsageResponse {
+	users: AdminUserUsage[];
+	totals: {
+		total_items: number;
+		queued_jobs: number;
+		running_jobs: number;
+		completed_jobs: number;
+		failed_jobs: number;
+		storage_bytes: number;
+	};
+}
+
+export function getAuthToken(): string | null {
+	if (typeof localStorage === 'undefined') return null;
+	return localStorage.getItem('kept_auth_token') || localStorage.getItem('kept_api_token');
+}
+
+export function setAuthToken(token: string | null): void {
+	if (typeof localStorage === 'undefined') return;
+	if (token) {
+		localStorage.setItem('kept_auth_token', token);
+	} else {
+		localStorage.removeItem('kept_auth_token');
+	}
+}
+
+export function withAuthToken(url?: string | null): string | undefined {
+	if (!url) return undefined;
+	const token = getAuthToken();
+	if (!token) return url;
+	const sep = url.includes('?') ? '&' : '?';
+	return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
+
 function authHeaders(): Record<string, string> {
-	const token = typeof localStorage !== 'undefined' ? localStorage.getItem('kept_api_token') : null;
+	const token = getAuthToken();
 	return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -218,6 +277,40 @@ export interface ModelsResponse {
 
 export const api = {
 	health: () => request<{ status: string; ai_provider: string; ai_model: string }>('/api/health'),
+	authStatus: () =>
+		request<{ needs_setup: boolean; allow_signup: boolean; user_count: number }>('/api/auth/status'),
+	authSetup: (username: string, password: string, display_name = '') =>
+		request<{ access_token: string; user: UserProfile }>('/api/auth/setup', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ username, password, display_name })
+		}),
+	authLogin: (username: string, password: string) =>
+		request<{ access_token: string; user: UserProfile }>('/api/auth/login', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ username, password })
+		}),
+	authRegister: (username: string, password: string, display_name = '') =>
+		request<{ access_token: string; user: UserProfile }>('/api/auth/register', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ username, password, display_name })
+		}),
+	authMe: () => request<UserProfile>('/api/auth/me'),
+	adminCreateUser: (username: string, password: string, display_name = '') =>
+		request<UserProfile>('/api/admin/users', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ username, password, display_name })
+		}),
+	adminPatchUser: (userId: string, payload: { is_active?: boolean; password?: string }) =>
+		request<UserProfile>(`/api/admin/users/${userId}`, {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(payload)
+		}),
+	adminUsage: () => request<AdminUsageResponse>('/api/admin/usage'),
 	settings: () => request<Record<string, unknown>>('/api/settings'),
 	updateSettings: (payload: Record<string, string | null>) =>
 		request<Record<string, unknown>>('/api/settings', {

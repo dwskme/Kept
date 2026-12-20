@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+import app.models
 from app.api.routes import auth, collections, export, graph, items, jobs
 from app.core.auth import get_current_user, require_admin
 from app.core.config import REPO_ROOT, settings
@@ -25,7 +26,6 @@ from app.services.runtime_config import (
     update_runtime_overrides,
 )
 from app.workers.job_worker import worker_loop
-import app.models  # noqa: F401
 
 
 @asynccontextmanager

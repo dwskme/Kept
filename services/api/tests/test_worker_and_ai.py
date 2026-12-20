@@ -239,7 +239,7 @@ def test_telegram_poller_auth_capture_and_dedupe(client, monkeypatch):
 
         items = client.get("/api/items").json()
         assert len(items) == 1
-        assert set(["football", "passing_drills", "first_touch"]).issubset(set(items[0]["tags"]))
+        assert {"football", "passing_drills", "first_touch"}.issubset(set(items[0]["tags"]))
     finally:
         settings.telegram_bot_token = old_tok
         settings.telegram_allowed_chat_id = old_chat

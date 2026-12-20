@@ -2,7 +2,6 @@
 	import { onMount } from 'svelte';
 	import {
 		Download,
-		KeyRound,
 		Play,
 		RotateCcw,
 		Plus,
@@ -10,12 +9,26 @@
 		AlertTriangle,
 		CheckCircle2,
 		Cpu,
-		Save
+		Save,
+		Users,
+		ShieldCheck,
+		LogOut,
+		UserPlus
 	} from 'lucide-svelte';
-	import { api, type ItemSummary, type ModelsResponse, type ProcessingJob } from '$lib/api';
+	import {
+		api,
+		withAuthToken,
+		type AdminUsageResponse,
+		type ItemSummary,
+		type ModelsResponse,
+		type ProcessingJob,
+		type UserProfile
+	} from '$lib/api';
 
+	let currentUser = $state<UserProfile | null>(null);
 	let runtime = $state<Record<string, unknown> | null>(null);
 	let models = $state<ModelsResponse | null>(null);
+	let adminUsage = $state<AdminUsageResponse | null>(null);
 	let inboxItems = $state<ItemSummary[]>([]);
 	let counts = $state({ total: 0, queued_or_running: 0, failed: 0, needs_review: 0, unavailable: 0 });
 	let jobs = $state<ProcessingJob[]>([]);
@@ -24,41 +37,48 @@
 	let selectedAiModel = $state('gemma3:4b');
 	let selectedSttProvider = $state('mlx_whisper');
 	let customPromptNotes = $state('');
+	let allowSignup = $state(false);
 
-	let apiToken = $state('');
-	let savedMsg = $state<string | null>(null);
+	// Admin friend creation
+	let newUsername = $state('');
+	let newDisplayName = $state('');
+	let newPassword = $state('');
+	let friendMsg = $state<string | null>(null);
+
 	let aiSavedMsg = $state<string | null>(null);
 	let syncMsg = $state<string | null>(null);
 	let running = $state(false);
 
 	async function loadAll() {
 		try {
-			const [rt, md, ib, j] = await Promise.all([
+			const [me, rt, md, ib, j] = await Promise.all([
+				api.authMe(),
 				api.settings(),
 				api.models(),
 				api.getInbox(),
 				api.listJobs()
 			]);
+			currentUser = me;
 			runtime = rt;
 			models = md;
 			selectedAiProvider = md.active_ai_provider;
 			selectedAiModel = md.active_ai_model;
 			selectedSttProvider = md.active_stt_provider;
 			customPromptNotes = String(rt.master_prompt_notes || '');
+			allowSignup = Boolean(rt.allow_signup);
 			inboxItems = ib.items;
 			counts = ib.counts;
 			jobs = j;
+
+			if (me.role === 'admin') {
+				adminUsage = await api.adminUsage();
+			}
 		} catch (err) {
 			console.error(err);
 		}
 	}
 
-	onMount(() => {
-		if (typeof localStorage !== 'undefined') {
-			apiToken = localStorage.getItem('kept_api_token') || '';
-		}
-		loadAll();
-	});
+	onMount(loadAll);
 
 	async function saveAiConfig(e: SubmitEvent) {
 		e.preventDefault();
@@ -67,22 +87,36 @@
 			ai_provider: selectedAiProvider,
 			ai_model: selectedAiModel,
 			stt_provider: selectedSttProvider,
-			master_prompt_notes: customPromptNotes
+			master_prompt_notes: customPromptNotes,
+			allow_signup: allowSignup ? 'true' : 'false'
 		});
-		aiSavedMsg = 'AI & prompt settings saved (stored in SQLite, .env untouched).';
+		aiSavedMsg = 'Settings saved (stored in SQLite, .env untouched).';
 		await loadAll();
 	}
 
-	function saveToken(e: SubmitEvent) {
+	async function toggleSignup() {
+		allowSignup = !allowSignup;
+		await api.updateSettings({ allow_signup: allowSignup ? 'true' : 'false' });
+	}
+
+	async function createFriend(e: SubmitEvent) {
 		e.preventDefault();
-		if (typeof localStorage !== 'undefined') {
-			if (apiToken.trim()) {
-				localStorage.setItem('kept_api_token', apiToken.trim());
-			} else {
-				localStorage.removeItem('kept_api_token');
-			}
+		friendMsg = null;
+		try {
+			await api.adminCreateUser(newUsername.trim(), newPassword, newDisplayName.trim());
+			newUsername = '';
+			newDisplayName = '';
+			newPassword = '';
+			friendMsg = 'Account created!';
+			adminUsage = await api.adminUsage();
+		} catch (err) {
+			friendMsg = err instanceof Error ? err.message : 'Failed to create user';
 		}
-		savedMsg = 'API token saved in browser.';
+	}
+
+	async function toggleUserActive(userId: string, currentActive: boolean) {
+		await api.adminPatchUser(userId, { is_active: !currentActive });
+		adminUsage = await api.adminUsage();
 	}
 
 	async function runNext() {
@@ -123,127 +157,262 @@
 	}
 </script>
 
-<div class="space-y-6 max-w-3xl">
+<div class="space-y-6 max-w-3xl mx-auto">
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<div>
 			<h1 class="text-2xl font-semibold tracking-tight">Settings</h1>
-			<p class="text-sm mt-1" style="color: var(--text-muted);">
-				Switch local AI models, customize extraction rules, manage the queue, and export your library.
+			<p class="text-sm mt-0.5" style="color: var(--text-muted);">
+				Account, local AI models, processing queue, and library export.
 			</p>
 		</div>
-		<button
-			type="button"
-			class="btn-primary inline-flex items-center gap-1.5"
-			onclick={() => window.dispatchEvent(new CustomEvent('kept:open-capture'))}
-		>
-			<Plus size={15} /> Manual Add
-		</button>
+		<div class="flex items-center gap-2">
+			<button
+				type="button"
+				class="btn-primary inline-flex items-center gap-1.5 text-xs"
+				onclick={() => window.dispatchEvent(new CustomEvent('kept:open-capture'))}
+			>
+				<Plus size={14} /> Add Item
+			</button>
+			<button
+				type="button"
+				class="btn-secondary inline-flex items-center gap-1.5 text-xs"
+				onclick={() => window.dispatchEvent(new CustomEvent('kept:logout'))}
+			>
+				<LogOut size={14} /> Sign Out
+			</button>
+		</div>
 	</div>
 
-	<!-- In-App AI Model Switcher & Master Prompt -->
-	<form class="surface-card p-5 space-y-4" onsubmit={saveAiConfig}>
-		<div class="flex items-center gap-2">
-			<Cpu size={16} style="color: var(--accent);" />
-			<h2 class="text-sm font-semibold" style="color: var(--text-ink);">Local AI & Extraction Prompt</h2>
-		</div>
-
-		<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+	{#if currentUser}
+		<section class="tactile-card p-5 flex items-center justify-between gap-3">
 			<div>
-				<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-provider">
-					AI Provider
+				<div class="text-sm font-semibold" style="color: var(--text-ink);">
+					{currentUser.display_name} (@{currentUser.username})
+				</div>
+				<div class="text-xs" style="color: var(--text-muted);">
+					Role: {currentUser.role === 'admin' ? 'Instance Owner (Admin)' : 'Member (Private Library)'}
+				</div>
+			</div>
+			<a
+				href={withAuthToken('/api/export/obsidian')}
+				class="btn-secondary inline-flex items-center gap-1.5 text-xs"
+				style="text-decoration: none;"
+			>
+				<Download size={14} /> Export My Obsidian Vault
+			</a>
+		</section>
+	{/if}
+
+	<!-- Admin-Only: Friends & Family Accounts + Zero-Content Usage Telemetry -->
+	{#if currentUser?.role === 'admin'}
+		<section class="tactile-card p-5 space-y-5">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex items-center gap-2">
+					<Users size={16} style="color: var(--accent);" />
+					<h2 class="text-sm font-semibold" style="color: var(--text-ink);">Friends & Family Hosting</h2>
+				</div>
+				<label class="inline-flex items-center gap-2 text-xs cursor-pointer">
+					<input type="checkbox" checked={allowSignup} onchange={toggleSignup} />
+					<span>Allow self-signup</span>
 				</label>
-				<select
-					id="cfg-provider"
-					bind:value={selectedAiProvider}
-					class="w-full px-3 py-2 rounded-lg border text-sm"
-					style="border-color: var(--border); background-color: var(--bg-canvas);"
-				>
-					{#each models?.ai_providers || ['ollama', 'mock'] as p}
-						<option value={p}>{p}</option>
-					{/each}
-				</select>
 			</div>
 
-			<div>
-				<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-model">
-					Model
-				</label>
-				{#if selectedAiProvider === 'ollama' && models && models.ollama_models.length > 0}
+			<div
+				class="px-3.5 py-2 rounded-xl text-xs flex items-center gap-2"
+				style="background-color: var(--accent-soft); color: var(--accent);"
+			>
+				<ShieldCheck size={14} class="shrink-0" />
+				<span>Zero-content privacy: you only see item counts, queue state, and storage — never anyone's saved links or notes.</span>
+			</div>
+
+			<!-- Create Friend Account -->
+			<form class="grid grid-cols-1 sm:grid-cols-4 gap-2" onsubmit={createFriend}>
+				<input
+					type="text"
+					required
+					bind:value={newUsername}
+					placeholder="Username"
+					class="px-3 py-2 rounded-lg border text-xs"
+					style="border-color: var(--border); background-color: var(--bg-canvas);"
+				/>
+				<input
+					type="text"
+					bind:value={newDisplayName}
+					placeholder="Name (optional)"
+					class="px-3 py-2 rounded-lg border text-xs"
+					style="border-color: var(--border); background-color: var(--bg-canvas);"
+				/>
+				<input
+					type="password"
+					required
+					minlength={6}
+					bind:value={newPassword}
+					placeholder="Password (6+ chars)"
+					class="px-3 py-2 rounded-lg border text-xs"
+					style="border-color: var(--border); background-color: var(--bg-canvas);"
+				/>
+				<button type="submit" class="btn-secondary inline-flex items-center justify-center gap-1.5 text-xs">
+					<UserPlus size={13} /> Add User
+				</button>
+			</form>
+			{#if friendMsg}
+				<p class="text-xs font-medium" style="color: var(--accent);">{friendMsg}</p>
+			{/if}
+
+			{#if adminUsage}
+				<div class="overflow-x-auto">
+					<table class="w-full text-xs text-left">
+						<thead>
+							<tr class="border-b" style="border-color: var(--border); color: var(--text-muted);">
+								<th class="py-2 pr-3 font-medium">User</th>
+								<th class="py-2 px-2 font-medium">Items</th>
+								<th class="py-2 px-2 font-medium">Queue</th>
+								<th class="py-2 px-2 font-medium">Done</th>
+								<th class="py-2 px-2 font-medium">Failed</th>
+								<th class="py-2 px-2 font-medium">Storage</th>
+								<th class="py-2 pl-2 font-medium">Status</th>
+							</tr>
+						</thead>
+						<tbody class="divide-y" style="border-color: var(--border);">
+							{#each adminUsage.users as u}
+								<tr>
+									<td class="py-2.5 pr-3 font-medium" style="color: var(--text-ink);">
+										{u.display_name} <span style="color: var(--text-muted);">(@{u.username})</span>
+									</td>
+									<td class="py-2.5 px-2">{u.total_items}</td>
+									<td class="py-2.5 px-2">{u.queued_jobs + u.running_jobs}</td>
+									<td class="py-2.5 px-2">{u.completed_jobs}</td>
+									<td class="py-2.5 px-2" style="color: {u.failed_jobs > 0 ? 'var(--danger)' : 'inherit'};">{u.failed_jobs}</td>
+									<td class="py-2.5 px-2">{formatBytes(u.storage_bytes)}</td>
+									<td class="py-2.5 pl-2">
+										{#if u.id !== currentUser?.id}
+											<button
+												type="button"
+												class="underline cursor-pointer"
+												style="color: {u.is_active ? 'var(--accent)' : 'var(--danger)'};"
+												onclick={() => toggleUserActive(u.id, u.is_active)}
+											>
+												{u.is_active ? 'Active' : 'Disabled'}
+											</button>
+										{:else}
+											<span style="color: var(--text-muted);">Owner</span>
+										{/if}
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{/if}
+		</section>
+
+		<!-- In-App AI Model Switcher & Master Prompt (Admin only) -->
+		<form class="tactile-card p-5 space-y-4" onsubmit={saveAiConfig}>
+			<div class="flex items-center gap-2">
+				<Cpu size={16} style="color: var(--accent);" />
+				<h2 class="text-sm font-semibold" style="color: var(--text-ink);">Local AI & Extraction Prompt</h2>
+			</div>
+
+			<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+				<div>
+					<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-provider">
+						AI Provider
+					</label>
 					<select
-						id="cfg-model"
-						bind:value={selectedAiModel}
+						id="cfg-provider"
+						bind:value={selectedAiProvider}
 						class="w-full px-3 py-2 rounded-lg border text-sm"
 						style="border-color: var(--border); background-color: var(--bg-canvas);"
 					>
-						{#each models.ollama_models as m}
-							<option value={m.name}>{m.name} ({formatBytes(m.size_bytes)})</option>
+						{#each models?.ai_providers || ['ollama', 'mock'] as p}
+							<option value={p}>{p}</option>
 						{/each}
 					</select>
-				{:else}
-					<input
-						id="cfg-model"
-						type="text"
-						bind:value={selectedAiModel}
+				</div>
+
+				<div>
+					<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-model">
+						Model
+					</label>
+					{#if selectedAiProvider === 'ollama' && models && models.ollama_models.length > 0}
+						<select
+							id="cfg-model"
+							bind:value={selectedAiModel}
+							class="w-full px-3 py-2 rounded-lg border text-sm"
+							style="border-color: var(--border); background-color: var(--bg-canvas);"
+						>
+							{#each models.ollama_models as m}
+								<option value={m.name}>{m.name} ({formatBytes(m.size_bytes)})</option>
+							{/each}
+						</select>
+					{:else}
+						<input
+							id="cfg-model"
+							type="text"
+							bind:value={selectedAiModel}
+							class="w-full px-3 py-2 rounded-lg border text-sm"
+							style="border-color: var(--border); background-color: var(--bg-canvas);"
+						/>
+					{/if}
+				</div>
+
+				<div>
+					<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-stt">
+						Speech-to-Text
+					</label>
+					<select
+						id="cfg-stt"
+						bind:value={selectedSttProvider}
 						class="w-full px-3 py-2 rounded-lg border text-sm"
 						style="border-color: var(--border); background-color: var(--bg-canvas);"
-					/>
-				{/if}
+					>
+						{#each models?.stt_providers || ['mlx_whisper', 'mock'] as s}
+							<option value={s}>{s}</option>
+						{/each}
+					</select>
+				</div>
 			</div>
 
 			<div>
-				<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-stt">
-					Speech-to-Text
+				<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-prompt">
+					Custom Master Prompt Preferences (anti-hook & prompt-injection guardrails always active)
 				</label>
-				<select
-					id="cfg-stt"
-					bind:value={selectedSttProvider}
+				<textarea
+					id="cfg-prompt"
+					rows={2}
+					bind:value={customPromptNotes}
+					placeholder="e.g. Keep summaries to 1 sentence."
 					class="w-full px-3 py-2 rounded-lg border text-sm"
 					style="border-color: var(--border); background-color: var(--bg-canvas);"
-				>
-					{#each models?.stt_providers || ['mlx_whisper', 'mock'] as s}
-						<option value={s}>{s}</option>
-					{/each}
-				</select>
+				></textarea>
 			</div>
-		</div>
 
-		<div>
-			<label class="block text-xs font-medium mb-1" style="color: var(--text-muted);" for="cfg-prompt">
-				Custom Master Prompt Preferences (anti-hook & prompt-injection guardrails are always active)
-			</label>
-			<textarea
-				id="cfg-prompt"
-				rows={2}
-				bind:value={customPromptNotes}
-				placeholder="e.g. Keep summaries to 1 sentence. Always tag football drills by skill."
-				class="w-full px-3 py-2 rounded-lg border text-sm"
-				style="border-color: var(--border); background-color: var(--bg-canvas);"
-			></textarea>
-		</div>
+			<div class="flex items-center justify-between gap-2">
+				{#if aiSavedMsg}
+					<span class="text-xs font-medium" style="color: var(--accent);">{aiSavedMsg}</span>
+				{:else}
+					<span></span>
+				{/if}
+				<button type="submit" class="btn-primary inline-flex items-center gap-1.5 text-xs">
+					<Save size={13} /> Apply Model Settings
+				</button>
+			</div>
+		</form>
+	{/if}
 
-		<div class="flex items-center justify-between gap-2">
-			{#if aiSavedMsg}
-				<span class="text-xs font-medium" style="color: var(--accent);">{aiSavedMsg}</span>
-			{:else}
-				<span></span>
-			{/if}
-			<button type="submit" class="btn-primary inline-flex items-center gap-1.5 text-xs">
-				<Save size={13} /> Apply Model Settings
-			</button>
-		</div>
-	</form>
-
-	<!-- Processing Queue & Sync -->
-	<section class="surface-card p-5 space-y-4">
+	<!-- Personal Processing Queue -->
+	<section class="tactile-card p-5 space-y-4">
 		<div class="flex flex-wrap items-center justify-between gap-2">
-			<h2 class="text-sm font-semibold" style="color: var(--text-ink);">Processing Queue & Phone Sync</h2>
+			<h2 class="text-sm font-semibold" style="color: var(--text-ink);">My Processing Queue</h2>
 			<div class="flex flex-wrap gap-2">
-				<button type="button" class="btn-secondary inline-flex items-center gap-1.5 text-xs" onclick={syncTelegram}>
-					<RefreshCw size={12} /> Sync Telegram
-				</button>
-				<button type="button" class="btn-secondary inline-flex items-center gap-1.5 text-xs" onclick={syncRelay}>
-					<RefreshCw size={12} /> Sync Relay
-				</button>
+				{#if currentUser?.role === 'admin'}
+					<button type="button" class="btn-secondary inline-flex items-center gap-1.5 text-xs" onclick={syncTelegram}>
+						<RefreshCw size={12} /> Sync Telegram
+					</button>
+					<button type="button" class="btn-secondary inline-flex items-center gap-1.5 text-xs" onclick={syncRelay}>
+						<RefreshCw size={12} /> Sync Relay
+					</button>
+				{/if}
 				<button type="button" class="btn-primary inline-flex items-center gap-1.5 text-xs" onclick={runNext} disabled={running}>
 					<Play size={12} /> {running ? 'Running...' : 'Run Next Job'}
 				</button>
@@ -255,19 +424,19 @@
 		{/if}
 
 		<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-			<div class="p-3 rounded-lg border" style="border-color: var(--border);">
+			<div class="p-3 rounded-xl border" style="border-color: var(--border);">
 				<div class="text-xs" style="color: var(--text-muted);">Queued</div>
 				<div class="text-xl font-semibold mt-0.5">{counts.queued_or_running}</div>
 			</div>
-			<div class="p-3 rounded-lg border" style="border-color: var(--border);">
+			<div class="p-3 rounded-xl border" style="border-color: var(--border);">
 				<div class="text-xs" style="color: var(--text-muted);">Needs Review</div>
 				<div class="text-xl font-semibold mt-0.5">{counts.needs_review}</div>
 			</div>
-			<div class="p-3 rounded-lg border" style="border-color: var(--border);">
+			<div class="p-3 rounded-xl border" style="border-color: var(--border);">
 				<div class="text-xs" style="color: var(--text-muted);">Unavailable</div>
 				<div class="text-xl font-semibold mt-0.5" style="color: var(--warning);">{counts.unavailable}</div>
 			</div>
-			<div class="p-3 rounded-lg border" style="border-color: var(--border);">
+			<div class="p-3 rounded-xl border" style="border-color: var(--border);">
 				<div class="text-xs" style="color: var(--text-muted);">Failed</div>
 				<div class="text-xl font-semibold mt-0.5" style="color: var(--danger);">{counts.failed}</div>
 			</div>
@@ -279,7 +448,7 @@
 			</p>
 		{:else}
 			<div class="divide-y" style="border-color: var(--border);">
-				{#each inboxItems.slice(0, 12) as item}
+				{#each inboxItems.slice(0, 10) as item}
 					<div class="py-2.5 flex items-center justify-between gap-3">
 						<div class="min-w-0">
 							<a href="/items/{item.id}" class="text-sm font-medium underline block truncate" style="color: var(--text-ink);">
@@ -313,47 +482,10 @@
 		{/if}
 	</section>
 
-	<!-- Export & Remote Access -->
-	<section class="surface-card p-5 space-y-3">
-		<h2 class="text-sm font-semibold" style="color: var(--text-ink);">Export Obsidian Vault</h2>
-		<p class="text-sm" style="color: var(--text-muted);">
-			Download all notes, categories, wikilinks, and preserved thumbnails as an Obsidian-ready .zip.
-		</p>
-		<div>
-			<a href="/api/export/obsidian" class="btn-primary inline-flex items-center gap-2 text-xs" style="text-decoration: none;">
-				<Download size={14} /> Download Obsidian Vault (.zip)
-			</a>
-		</div>
-	</section>
-
-	<form class="surface-card p-5 space-y-3" onsubmit={saveToken}>
-		<div class="flex items-center gap-2">
-			<KeyRound size={15} style="color: var(--accent);" />
-			<h2 class="text-sm font-semibold" style="color: var(--text-ink);">Private Access Token (Tailscale)</h2>
-		</div>
-		<input
-			type="password"
-			bind:value={apiToken}
-			placeholder="Optional bearer token matching API_AUTH_TOKEN in .env"
-			class="w-full px-3 py-2 rounded-lg border text-sm"
-			style="border-color: var(--border); background-color: var(--bg-canvas);"
-		/>
-		<div class="flex items-center justify-between">
-			{#if savedMsg}
-				<span class="text-xs" style="color: var(--accent);">{savedMsg}</span>
-			{:else}
-				<span></span>
-			{/if}
-			<button type="submit" class="btn-secondary text-xs">Save Token</button>
-		</div>
-	</form>
-
 	{#if runtime}
-		<section class="surface-card p-5 space-y-2">
-			<h2 class="text-sm font-semibold" style="color: var(--text-muted);">Storage & Integrations</h2>
+		<section class="tactile-card p-5 space-y-2">
+			<h2 class="text-sm font-semibold" style="color: var(--text-muted);">Integrations</h2>
 			<dl class="grid grid-cols-2 gap-y-1.5 text-xs">
-				<dt style="color: var(--text-muted);">Preserved Asset Storage</dt>
-				<dd>{formatBytes(runtime.asset_storage_bytes)}</dd>
 				<dt style="color: var(--text-muted);">Telegram Bot</dt>
 				<dd>{runtime.telegram_configured ? 'Configured' : 'Not configured'}</dd>
 				<dt style="color: var(--text-muted);">Cloudflare Relay</dt>

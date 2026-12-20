@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func
@@ -92,7 +93,7 @@ def setup_first_admin(payload: AuthCredentialsIn, db: Session = Depends(get_db))
         password_hash=hash_password(payload.password),
         role="admin",
         is_active=True,
-        last_active_at=datetime.now(timezone.utc),
+        last_active_at=datetime.now(UTC),
     )
     db.add(admin)
     db.flush()
@@ -118,7 +119,7 @@ def login(payload: LoginIn, db: Session = Depends(get_db)) -> dict:
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled")
 
-    user.last_active_at = datetime.now(timezone.utc)
+    user.last_active_at = datetime.now(UTC)
     db.commit()
     token = create_access_token(user.id, user.role)
     return {"access_token": token, "user": _serialize_user(user)}
@@ -144,7 +145,7 @@ def register_member(payload: AuthCredentialsIn, db: Session = Depends(get_db)) -
         password_hash=hash_password(payload.password),
         role="member",
         is_active=True,
-        last_active_at=datetime.now(timezone.utc),
+        last_active_at=datetime.now(UTC),
     )
     db.add(user)
     db.commit()

@@ -32,8 +32,11 @@ from app.schemas.api import (
     ItemDetailOut,
     ItemSummaryOut,
     ItemUpdateIn,
+    SuggestRequest,
+    SuggestResponse,
     TranscriptManualIn,
 )
+from app.services.ai_provider import MockAIProvider
 from app.services.serializers import serialize_item_detail, serialize_item_summary
 from app.services.url_utils import normalize_url
 
@@ -64,15 +67,14 @@ def _get_or_create_tags(db: Session, tag_names: list[str]) -> list[Tag]:
     return tags
 
 
-@router.post("/items", response_model=CaptureItemResult, status_code=status.HTTP_201_CREATED)
-def capture_item(payload: CaptureItemIn, db: Session = Depends(get_db)) -> CaptureItemResult:
+def capture_or_merge_item(db: Session, payload: CaptureItemIn) -> CaptureItemResult:
+    """Create a new item or merge new notes/tags into an existing duplicate without creating a second row."""
     if not payload.url and not payload.title and not payload.personal_notes.strip() and not payload.caption:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Provide at least a url, title, caption, or personal_notes.",
         )
 
-    duplicate_of_id: str | None = None
     platform = "manual"
     original_url = None
     normalized_url = None
@@ -96,7 +98,49 @@ def capture_item(payload: CaptureItemIn, db: Session = Depends(get_db)) -> Captu
         if not existing:
             existing = db.query(Item).filter(Item.normalized_url == normalized_url).first()
         if existing:
-            duplicate_of_id = existing.id
+            merged_parts: list[str] = []
+            if payload.tags:
+                existing_names = {t.name for t in existing.tags}
+                new_tags = _get_or_create_tags(db, payload.tags)
+                added = []
+                for t in new_tags:
+                    if t.name not in existing_names:
+                        existing.tags.append(t)
+                        existing_names.add(t.name)
+                        added.append(t.name)
+                if added:
+                    merged_parts.append(f"tags: {', '.join(added)}")
+            incoming_note = payload.personal_notes.strip()
+            if incoming_note and incoming_note not in (existing.personal_notes or ""):
+                existing.personal_notes = (
+                    f"{existing.personal_notes.strip()}\n\n{incoming_note}"
+                    if existing.personal_notes.strip()
+                    else incoming_note
+                )
+                merged_parts.append("notes")
+            if payload.collection_ids:
+                existing_col_ids = {c.id for c in existing.collections}
+                extra_cols = db.query(Collection).filter(Collection.id.in_(payload.collection_ids)).all()
+                for c in extra_cols:
+                    if c.id not in existing_col_ids:
+                        existing.collections.append(c)
+
+            detail_msg = (
+                f"Duplicate shared via {payload.import_method}; merged {', '.join(merged_parts)}."
+                if merged_parts
+                else f"Duplicate shared via {payload.import_method}; kept existing item."
+            )
+            db.add(ProcessingEvent(item_id=existing.id, stage="dedupe", status="merged", message=detail_msg))
+            db.flush()
+            sync_item_fts(db, existing.id)
+            db.commit()
+            db.refresh(existing)
+            return CaptureItemResult(
+                item=serialize_item_detail(db, existing),
+                duplicate_of_id=existing.id,
+                already_exists=True,
+                enqueued_job_id=None,
+            )
 
     item = Item(
         platform=platform,
@@ -136,7 +180,7 @@ def capture_item(payload: CaptureItemIn, db: Session = Depends(get_db)) -> Captu
             item_id=item.id,
             stage="capture",
             status="completed",
-            message=f"Captured via {payload.import_method}" + (f" (duplicate of {duplicate_of_id})" if duplicate_of_id else ""),
+            message=f"Captured via {payload.import_method}",
         )
     )
 
@@ -155,8 +199,51 @@ def capture_item(payload: CaptureItemIn, db: Session = Depends(get_db)) -> Captu
 
     return CaptureItemResult(
         item=serialize_item_detail(db, item),
-        duplicate_of_id=duplicate_of_id,
+        duplicate_of_id=None,
+        already_exists=False,
         enqueued_job_id=enqueued_job_id,
+    )
+
+
+@router.post("/items", response_model=CaptureItemResult, status_code=status.HTTP_201_CREATED)
+def capture_item(payload: CaptureItemIn, db: Session = Depends(get_db)) -> CaptureItemResult:
+    return capture_or_merge_item(db, payload)
+
+
+@router.post("/suggest", response_model=SuggestResponse)
+def suggest_taxonomy(payload: SuggestRequest, db: Session = Depends(get_db)) -> SuggestResponse:
+    """Suggest category, subcategory, and tags snapped to the user's existing library taxonomy."""
+    existing_cats = [
+        row[0]
+        for row in db.query(KnowledgeCapsule.category).distinct().order_by(KnowledgeCapsule.category).all()
+        if row[0]
+    ]
+    existing_tags = [t.name for t in db.query(Tag).order_by(Tag.name).all()]
+
+    platform = normalize_url(payload.url).platform if payload.url else "manual"
+    extracted = MockAIProvider().extract(
+        title=payload.title,
+        caption=payload.caption,
+        transcript=None,
+        article_text=None,
+        personal_notes=payload.notes,
+        platform=platform,
+        image_paths=[],
+    )
+
+    suggested_cat = extracted.category
+    # Snap to existing user taxonomy if equivalent (e.g. soccer -> football)
+    if suggested_cat == "football" and "soccer" in existing_cats and "football" not in existing_cats:
+        suggested_cat = "soccer"
+    elif suggested_cat == "soccer" and "football" in existing_cats and "soccer" not in existing_cats:
+        suggested_cat = "football"
+
+    return SuggestResponse(
+        suggested_category=suggested_cat,
+        suggested_subcategory=extracted.subcategory,
+        suggested_tags=extracted.tags,
+        existing_categories=existing_cats,
+        existing_tags=existing_tags,
     )
 
 

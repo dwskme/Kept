@@ -4,10 +4,9 @@ import logging
 import httpx
 from sqlalchemy.orm import Session
 
+from app.api.routes.items import capture_or_merge_item
 from app.core.config import settings
-from app.db.fts import sync_item_fts
-from app.models.entities import Item, KnowledgeCapsule, ProcessingEvent, ProcessingJob, Tag
-from app.services.url_utils import normalize_url
+from app.schemas.api import CaptureItemIn
 
 logger = logging.getLogger("kept.relay")
 
@@ -41,67 +40,22 @@ def sync_relay_once(
         raw_url = (entry.get("url") or "").strip() or None
         title = (entry.get("title") or "").strip() or None
         notes = (entry.get("notes") or "").strip()
-        raw_tags = entry.get("tags") or []
+        raw_tags = [str(t).strip() for t in (entry.get("tags") or []) if str(t).strip()]
 
         if not raw_url and not title and not notes:
             continue
 
-        platform = "manual"
-        normalized_url = None
-        platform_item_id = None
-        if raw_url:
-            parsed = normalize_url(raw_url)
-            platform = parsed.platform
-            normalized_url = parsed.normalized_url
-            platform_item_id = parsed.platform_item_id
-
-        item = Item(
-            platform=platform,
-            original_url=raw_url,
-            normalized_url=normalized_url,
-            platform_item_id=platform_item_id,
-            original_title=title or raw_url,
-            source_availability="not_checked" if raw_url else "available",
-            import_method="relay",
-            preservation_mode="knowledge_capsule",
-            processing_status="queued",
-            personal_notes=notes,
+        capture_or_merge_item(
+            db,
+            CaptureItemIn(
+                url=raw_url,
+                title=title,
+                personal_notes=notes,
+                tags=raw_tags,
+                import_method="relay",
+                enqueue_processing=True,
+            ),
         )
-        db.add(item)
-        db.flush()
-
-        db.add(
-            KnowledgeCapsule(
-                item_id=item.id,
-                category="misc",
-                title=title or raw_url or "Relayed Note",
-                summary="",
-            )
-        )
-
-        for tag_raw in raw_tags:
-            tname = str(tag_raw).strip().lower().replace(" ", "_")
-            if not tname:
-                continue
-            tag = db.query(Tag).filter(Tag.name == tname).first()
-            if not tag:
-                tag = Tag(name=tname)
-                db.add(tag)
-                db.flush()
-            item.tags.append(tag)
-
-        db.add(
-            ProcessingEvent(
-                item_id=item.id,
-                stage="relay_sync",
-                status="completed",
-                message=f"Ingested from capture relay ({relay_id or 'unknown'}).",
-            )
-        )
-        db.add(ProcessingJob(item_id=item.id, job_type="full_pipeline", status="queued"))
-        db.flush()
-        sync_item_fts(db, item.id)
-        db.commit()
 
         if relay_id:
             try:

@@ -10,6 +10,7 @@ from app.schemas.api import ProcessingJobOut
 from app.services.serializers import serialize_item_summary
 from app.workers.job_worker import run_one_job
 from app.workers.relay_poller import sync_relay_once
+from app.workers.telegram_poller import poll_telegram_once
 
 router = APIRouter(prefix="/api", tags=["jobs"], dependencies=[Depends(verify_auth_token)])
 
@@ -144,4 +145,11 @@ def trigger_run_next(db: Session = Depends(get_db)) -> dict:
 def trigger_relay_sync(db: Session = Depends(get_db)) -> dict:
     """Pull pending captures from the configured Cloudflare Worker relay on demand."""
     ingested = sync_relay_once(db)
+    return {"ingested": ingested}
+
+
+@router.post("/telegram/sync")
+def trigger_telegram_sync(db: Session = Depends(get_db)) -> dict:
+    """Poll the configured private Telegram Bot for shared links and notes."""
+    ingested = poll_telegram_once(db)
     return {"ingested": ingested}

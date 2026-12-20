@@ -83,6 +83,7 @@ def get_runtime_settings() -> dict:
         "max_video_seconds": settings.max_video_seconds,
         "max_upload_mb": settings.max_upload_mb,
         "capture_relay_configured": bool(settings.capture_relay_url),
+        "telegram_configured": bool(settings.telegram_bot_token),
         "asset_storage_bytes": asset_bytes,
     }
 

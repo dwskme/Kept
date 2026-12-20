@@ -32,6 +32,7 @@ from app.services.media_pipeline import (
 )
 from app.services.stt_provider import get_stt_provider
 from app.workers.relay_poller import sync_relay_once
+from app.workers.telegram_poller import poll_telegram_once
 
 logger = logging.getLogger("kept.worker")
 
@@ -378,6 +379,9 @@ async def worker_loop(stop_event: asyncio.Event, poll_interval: float = 2.0) -> 
             if ticks % 15 == 0 and settings.capture_relay_url:
                 with SessionLocal() as db:
                     await asyncio.to_thread(sync_relay_once, db)
+            if ticks % 5 == 0 and settings.telegram_bot_token:
+                with SessionLocal() as db:
+                    await asyncio.to_thread(poll_telegram_once, db)
             ticks += 1
 
             with SessionLocal() as db:

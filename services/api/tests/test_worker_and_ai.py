@@ -161,3 +161,85 @@ def test_relay_poller_ingests_and_acknowledges(client, monkeypatch):
     finally:
         settings.capture_relay_url = old_url
         settings.capture_relay_token = old_tok
+
+
+def test_telegram_poller_auth_capture_and_dedupe(client, monkeypatch):
+    sent_replies: list[dict] = []
+
+    class FakeResp:
+        def __init__(self, payload=None):
+            self._payload = payload or {}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, url, **_kwargs):
+            assert "/getUpdates" in url
+            return FakeResp(
+                {
+                    "ok": True,
+                    "result": [
+                        {
+                            "update_id": 100,
+                            "message": {
+                                "chat": {"id": 999999},
+                                "text": "https://www.instagram.com/reel/INTRUDER/",
+                            },
+                        },
+                        {
+                            "update_id": 101,
+                            "message": {
+                                "chat": {"id": 123456},
+                                "text": "https://www.instagram.com/reel/TG001/?igsh=123 #football #passing_drills great triangle setup",
+                            },
+                        },
+                        {
+                            "update_id": 102,
+                            "message": {
+                                "chat": {"id": 123456},
+                                "text": "https://instagram.com/reels/TG001/?utm_source=ig #first_touch",
+                            },
+                        },
+                    ],
+                }
+            )
+
+        def post(self, url, json=None, **_kwargs):
+            assert "/sendMessage" in url
+            sent_replies.append(json)
+            return FakeResp({"ok": True})
+
+    monkeypatch.setattr("app.workers.telegram_poller.httpx.Client", FakeClient)
+    from app.core.config import settings
+
+    old_tok = settings.telegram_bot_token
+    old_chat = settings.telegram_allowed_chat_id
+    settings.telegram_bot_token = "bot123:secret"
+    settings.telegram_allowed_chat_id = "123456"
+    try:
+        res = client.post("/api/telegram/sync")
+        assert res.status_code == 200
+        assert res.json()["ingested"] == 2
+        assert len(sent_replies) == 2
+        assert "Saved to Kept" in sent_replies[0]["text"]
+        assert "Already in your Kept library" in sent_replies[1]["text"]
+
+        items = client.get("/api/items").json()
+        assert len(items) == 1
+        assert set(["football", "passing_drills", "first_touch"]).issubset(set(items[0]["tags"]))
+    finally:
+        settings.telegram_bot_token = old_tok
+        settings.telegram_allowed_chat_id = old_chat

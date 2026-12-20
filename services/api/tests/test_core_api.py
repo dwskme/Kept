@@ -25,21 +25,57 @@ def test_capture_normalize_and_dedupe(client):
     assert r1.status_code == 201
     d1 = r1.json()
     assert d1["duplicate_of_id"] is None
+    assert d1["already_exists"] is False
     assert d1["item"]["platform"] == "instagram"
     assert d1["item"]["platform_item_id"] == "ABC123xyz"
     assert "igsh=tracking123" in d1["item"]["original_url"]
     assert "igsh" not in d1["item"]["normalized_url"]
 
-    # Same reel with different tracking params -> flagged as duplicate without losing original URL
+    # Same reel with different tracking params -> returns existing item & merges new tags/notes
     r2 = client.post(
         "/api/items",
         json={
             "url": "https://instagram.com/reels/ABC123xyz/?utm_medium=copy_link",
+            "tags": ["wall_pass"],
+            "personal_notes": "Great body angle",
             "enqueue_processing": False,
         },
     )
     assert r2.status_code == 201
-    assert r2.json()["duplicate_of_id"] == d1["item"]["id"]
+    d2 = r2.json()
+    assert d2["already_exists"] is True
+    assert d2["duplicate_of_id"] == d1["item"]["id"]
+    assert d2["item"]["id"] == d1["item"]["id"]
+    assert "wall_pass" in d2["item"]["tags"]
+    assert "Great body angle" in d2["item"]["personal_notes"]
+    assert len(client.get("/api/items").json()) == 1
+
+
+def test_suggest_categories_and_tags(client):
+    client.post(
+        "/api/items",
+        json={
+            "title": "Rondo warm-up",
+            "category": "football",
+            "subcategory": "passing_drills",
+            "tags": ["rondo", "warmup"],
+            "enqueue_processing": False,
+        },
+    )
+    res = client.post(
+        "/api/suggest",
+        json={
+            "title": "Shooting finishing drill in the box",
+            "notes": "Focus on striking through the ball",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["suggested_category"] == "football"
+    assert data["suggested_subcategory"] == "shooting"
+    assert "shooting" in data["suggested_tags"]
+    assert "football" in data["existing_categories"]
+    assert "rondo" in data["existing_tags"]
 
 
 def test_fts5_search_and_filters(client):

@@ -171,7 +171,23 @@ class CaptureItemIn(BaseModel):
 class CaptureItemResult(BaseModel):
     item: ItemDetailOut
     duplicate_of_id: str | None = None
+    already_exists: bool = False
     enqueued_job_id: str | None = None
+
+
+class SuggestRequest(BaseModel):
+    url: str | None = None
+    title: str | None = None
+    caption: str | None = None
+    notes: str | None = None
+
+
+class SuggestResponse(BaseModel):
+    suggested_category: str
+    suggested_subcategory: str | None = None
+    suggested_tags: list[str] = Field(default_factory=list)
+    existing_categories: list[str] = Field(default_factory=list)
+    existing_tags: list[str] = Field(default_factory=list)
 
 
 class KnowledgeUpdateIn(BaseModel):

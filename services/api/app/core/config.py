@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     capture_relay_url: str = ""
     capture_relay_token: str = ""
 
+    telegram_bot_token: str = ""
+    telegram_allowed_chat_id: str = ""
+
     def ensure_dirs(self) -> None:
         self.asset_root.mkdir(parents=True, exist_ok=True)
         for sub in ("originals", "thumbnails", "keyframes", "audio", "uploads", "generated", "exports"):

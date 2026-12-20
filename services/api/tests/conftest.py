@@ -24,7 +24,9 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
     old_asset_root = settings.asset_root
     old_temp_root = settings.temp_root
     old_env = settings.app_env
+    old_auth = settings.api_auth_token
     settings.app_env = "test"
+    settings.api_auth_token = ""
     settings.asset_root = tmp_path / "assets"
     settings.temp_root = tmp_path / "temp"
     settings.ensure_dirs()
@@ -41,6 +43,7 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
         yield c
     app.dependency_overrides.clear()
     settings.app_env = old_env
+    settings.api_auth_token = old_auth
     settings.asset_root = old_asset_root
     settings.temp_root = old_temp_root
     engine.dispose()

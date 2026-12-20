@@ -1,12 +1,17 @@
+from __future__ import annotations
+
+import asyncio
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import collections, export, graph, items
+from app.api.routes import collections, export, graph, items, jobs
 from app.core.config import settings
 from app.db.base import Base
 from app.db.fts import ensure_fts_table
 from app.db.session import engine
+from app.workers.job_worker import worker_loop
 import app.models  # noqa: F401
 
 
@@ -15,7 +20,21 @@ async def lifespan(_app: FastAPI):
     settings.ensure_dirs()
     Base.metadata.create_all(bind=engine)
     ensure_fts_table(engine)
-    yield
+
+    stop_event = asyncio.Event()
+    worker_task: asyncio.Task | None = None
+    if settings.app_env != "test":
+        worker_task = asyncio.create_task(worker_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if worker_task:
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
@@ -40,7 +59,30 @@ def health() -> dict:
         "status": "ok",
         "env": settings.app_env,
         "ai_provider": settings.ai_provider,
+        "ai_model": settings.ai_model,
         "stt_provider": settings.stt_provider,
+        "stt_model": settings.stt_model,
+    }
+
+
+@app.get("/api/settings")
+def get_runtime_settings() -> dict:
+    asset_bytes = 0
+    if settings.asset_root.exists():
+        for p in settings.asset_root.rglob("*"):
+            if p.is_file():
+                asset_bytes += p.stat().st_size
+    return {
+        "app_env": settings.app_env,
+        "ai_provider": settings.ai_provider,
+        "ai_model": settings.ai_model,
+        "stt_provider": settings.stt_provider,
+        "stt_model": settings.stt_model,
+        "max_frames_per_item": settings.max_frames_per_item,
+        "max_video_seconds": settings.max_video_seconds,
+        "max_upload_mb": settings.max_upload_mb,
+        "capture_relay_configured": bool(settings.capture_relay_url),
+        "asset_storage_bytes": asset_bytes,
     }
 
 
@@ -48,3 +90,4 @@ app.include_router(items.router)
 app.include_router(collections.router)
 app.include_router(graph.router)
 app.include_router(export.router)
+app.include_router(jobs.router)

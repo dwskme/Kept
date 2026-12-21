@@ -16,7 +16,10 @@
 		PanelRightOpen,
 		Plus,
 		X,
-		AlertTriangle
+		AlertTriangle,
+		ShieldCheck,
+		ChevronDown,
+		ChevronUp
 	} from 'lucide-svelte';
 	import { api, withAuthToken, type Collection, type ItemDetail, type ItemSummary } from '$lib/api';
 
@@ -30,6 +33,9 @@
 	let showRelated = $state(true);
 	let showSettingsSheet = $state(false);
 	let saving = $state(false);
+	let factChecking = $state(false);
+	let recheckingClaimId = $state<string | null>(null);
+	let factCheckExpanded = $state(false);
 	let statusMsg = $state<string | null>(null);
 
 	// Inline quick tag & board editing
@@ -222,6 +228,39 @@
 		await loadItem();
 	}
 
+	async function handleFactCheck() {
+		if (!item || factChecking) return;
+		factChecking = true;
+		statusMsg = null;
+		try {
+			item = await api.factCheckItem(item.id);
+			factCheckExpanded = true;
+		} catch (err) {
+			statusMsg = err instanceof Error ? err.message : 'Fact-check failed.';
+		} finally {
+			factChecking = false;
+		}
+	}
+
+	async function handleRecheckClaim(claimId: string) {
+		if (!item || recheckingClaimId) return;
+		recheckingClaimId = claimId;
+		try {
+			item = await api.recheckFactClaim(item.id, claimId);
+		} catch (err) {
+			statusMsg = err instanceof Error ? err.message : 'Recheck failed.';
+		} finally {
+			recheckingClaimId = null;
+		}
+	}
+
+	function verdictStyle(verdict: string): { label: string; bg: string; fg: string } {
+		if (verdict === 'supported') return { label: 'Supported', bg: 'var(--accent-soft)', fg: 'var(--accent)' };
+		if (verdict === 'disputed') return { label: 'Disputed', bg: 'var(--warning-soft)', fg: 'var(--warning)' };
+		if (verdict === 'contradicted') return { label: 'Contradicted', bg: 'var(--danger-soft)', fg: 'var(--danger)' };
+		return { label: 'Unverified', bg: 'var(--bg-subtle)', fg: 'var(--text-muted)' };
+	}
+
 	async function handleDeleteItem() {
 		if (!item) return;
 		if (!confirm('Delete this post and its preserved assets?')) return;
@@ -318,6 +357,17 @@
 					<span>{canOpenOriginal ? 'Open Original' : 'Source Link'}</span>
 				</a>
 			{/if}
+
+			<button
+				type="button"
+				class="btn-secondary inline-flex items-center gap-1.5 text-xs"
+				onclick={handleFactCheck}
+				disabled={factChecking}
+				title="Fact-check verifiable claims"
+			>
+				<ShieldCheck size={13} class={factChecking ? 'animate-pulse' : ''} />
+				<span>{factChecking ? 'Checking...' : 'Fact Check'}</span>
+			</button>
 
 			<button
 				type="button"
@@ -496,6 +546,101 @@
 							{/if}
 						{/each}
 					</p>
+				{/if}
+
+				{#if factChecking || item.knowledge?.fact_check}
+					{@const fc = item.knowledge?.fact_check}
+					<div class="rounded-xl border p-3.5 space-y-2.5" style="border-color: var(--border); background-color: var(--bg-canvas);">
+						<button
+							type="button"
+							class="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+							onclick={() => (factCheckExpanded = !factCheckExpanded)}
+						>
+							<div class="flex flex-wrap items-center gap-2 text-xs min-w-0">
+								<ShieldCheck size={14} style="color: var(--accent);" class="shrink-0" />
+								<span class="font-semibold" style="color: var(--text-ink);">Fact Check</span>
+								{#if factChecking}
+									<span style="color: var(--text-muted);">Cross-checking sources...</span>
+								{:else if fc?.status === 'no_claims'}
+									<span style="color: var(--text-muted);">No checkable factual claims found</span>
+								{:else if fc}
+									{#each Object.entries(fc.summary_counts || {}).filter(([, count]) => count > 0) as [verdict, count]}
+										{@const st = verdictStyle(verdict)}
+										<span class="px-2 py-0.5 rounded-full font-medium" style="background-color: {st.bg}; color: {st.fg};">
+											{count} {st.label}
+										</span>
+									{/each}
+									{#if fc.status === 'ai_offline'}
+										<span class="px-2 py-0.5 rounded-full" style="background-color: var(--warning-soft); color: var(--warning);">
+											Local AI offline
+										</span>
+									{/if}
+								{/if}
+							</div>
+							{#if fc && fc.claims.length > 0}
+								<span class="shrink-0" style="color: var(--text-muted);">
+									{#if factCheckExpanded}
+										<ChevronUp size={14} />
+									{:else}
+										<ChevronDown size={14} />
+									{/if}
+								</span>
+							{/if}
+						</button>
+
+						{#if fc?.note && (factCheckExpanded || fc.claims.length === 0)}
+							<p class="text-xs" style="color: var(--text-muted);">{fc.note}</p>
+						{/if}
+
+						{#if factCheckExpanded && fc && fc.claims.length > 0}
+							<div class="space-y-2.5 pt-1">
+								{#each fc.claims as claim (claim.id)}
+									{@const st = verdictStyle(claim.verdict)}
+									<div class="p-3 rounded-xl space-y-1.5" style="background-color: var(--bg-subtle);">
+										<div class="flex items-start justify-between gap-2">
+											<p class="text-xs font-medium leading-snug" style="color: var(--text-ink);">{claim.claim}</p>
+											<div class="flex items-center gap-1.5 shrink-0">
+												<span class="px-2 py-0.5 rounded-full text-[11px] font-medium" style="background-color: {st.bg}; color: {st.fg};">
+													{st.label}
+												</span>
+												<button
+													type="button"
+													class="p-1 rounded-full cursor-pointer opacity-70 hover:opacity-100"
+													style="color: var(--text-muted);"
+													onclick={() => handleRecheckClaim(claim.id)}
+													disabled={recheckingClaimId === claim.id}
+													title="Re-check this claim"
+													aria-label="Re-check claim"
+												>
+													<RefreshCw size={12} class={recheckingClaimId === claim.id ? 'animate-spin' : ''} />
+												</button>
+											</div>
+										</div>
+										{#if claim.explanation}
+											<p class="text-xs leading-relaxed" style="color: var(--text-muted);">{claim.explanation}</p>
+										{/if}
+										{#if claim.sources.length > 0}
+											<div class="flex flex-wrap gap-1.5 pt-0.5">
+												{#each claim.sources as src}
+													<a
+														href={src.url}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border"
+														style="border-color: var(--border); background-color: var(--bg-surface); color: var(--text-ink); text-decoration: none;"
+														title={src.title}
+													>
+														<span class="uppercase text-[10px] font-semibold" style="color: var(--accent);">{src.source_type}</span>
+														<span class="truncate max-w-[140px]">{src.domain}</span>
+													</a>
+												{/each}
+											</div>
+										{/if}
+									</div>
+								{/each}
+							</div>
+						{/if}
+					</div>
 				{/if}
 
 				{#if mentionedProducts.length > 0}

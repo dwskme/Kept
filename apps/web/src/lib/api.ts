@@ -47,11 +47,39 @@ export interface KnowledgeCapsule {
 	missing_info: ProvenanceEntry[];
 	suggested_actions: ProvenanceEntry[];
 	category_fields: Record<string, unknown>;
+	fact_check?: FactCheckReport | null;
 	confidence?: number | null;
 	model_used?: string | null;
 	version: number;
 	user_edited: boolean;
 	updated_at: string;
+}
+
+export interface FactCheckSource {
+	title: string;
+	url: string;
+	domain: string;
+	source_type: 'web' | 'wikipedia' | 'pubmed' | 'crossref';
+	snippet: string;
+}
+
+export interface FactCheckClaim {
+	id: string;
+	claim: string;
+	verdict: 'supported' | 'disputed' | 'contradicted' | 'insufficient_evidence';
+	confidence: number;
+	explanation: string;
+	sources: FactCheckSource[];
+	checked_at: string;
+}
+
+export interface FactCheckReport {
+	status: 'idle' | 'completed' | 'no_claims' | 'ai_offline' | 'error';
+	summary_counts: Record<string, number>;
+	claims: FactCheckClaim[];
+	checked_at?: string | null;
+	model_used?: string | null;
+	note: string;
 }
 
 export interface ItemLink {
@@ -374,6 +402,10 @@ export const api = {
 		return request<Asset>(`/api/items/${id}/assets`, { method: 'POST', body: fd });
 	},
 	processItem: (id: string) => request<ProcessingJob>(`/api/items/${id}/process`, { method: 'POST' }),
+	factCheckItem: (id: string) =>
+		request<ItemDetail>(`/api/items/${id}/fact-check`, { method: 'POST' }),
+	recheckFactClaim: (id: string, claimId: string) =>
+		request<ItemDetail>(`/api/items/${id}/fact-check/${claimId}/recheck`, { method: 'POST' }),
 	listCategories: () => request<{ categories: CategoryBucket[] }>('/api/categories'),
 	listCollections: () => request<Collection[]>('/api/collections'),
 	createCollection: (name: string, description = '') =>

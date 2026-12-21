@@ -146,3 +146,76 @@ def test_fact_check_strips_hallucinated_urls(monkeypatch) -> None:
     urls = [s.url for s in claim.sources]
     assert "https://pubmed.ncbi.nlm.nih.gov/28615996/" in urls
     assert "https://invented-fake-journal.example.com/study" not in urls
+
+
+def test_fact_check_progress_callback_emits_steps(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        fact_checker,
+        "get_effective_ai_config",
+        lambda db: {"ai_provider": "mock", "ai_model": "mock-v1"},
+    )
+    monkeypatch.setattr(
+        fact_checker,
+        "gather_multi_source_evidence",
+        lambda claim_text, category: _sample_sources(),
+    )
+    fake_item = SimpleNamespace(
+        id="item-1",
+        original_title="Hydration & Sleep",
+        original_caption="",
+        transcript=None,
+        knowledge=SimpleNamespace(
+            category="fitness",
+            title="Hydration & Sleep",
+            summary="Drinking water supports cognitive focus.",
+            key_points_json='[{"text": "Mild dehydration reduces focus by 10 percent."}]',
+        ),
+    )
+
+    events: list[tuple[str, int, int]] = []
+    report = fact_checker.run_fact_check_for_item(
+        None,
+        fake_item,  # type: ignore[arg-type]
+        on_progress=lambda r: events.append((r.stage, r.completed_claims, r.total_claims)),
+    )
+    assert report.status == "completed"
+    assert report.total_claims == 1
+    assert ("verifying", 0, 1) in events
+
+
+def test_active_fact_checks_endpoint_filters_running(client: TestClient, monkeypatch) -> None:
+    from app.core.config import settings
+
+    setup = client.post(
+        "/api/auth/setup",
+        json={"username": "tester", "password": "password123", "display_name": "Tester"},
+    )
+    token = setup.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    created = client.post(
+        "/api/items",
+        headers=headers,
+        json={"title": "Running check item", "personal_notes": "Creatine helps strength."},
+    ).json()["item"]
+    item_id = created["id"]
+
+    # Force background path for this test with a no-op thread launcher
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(
+        "app.api.routes.items.start_fact_check_background",
+        lambda *args, **kwargs: None,
+    )
+
+    started = client.post(f"/api/items/{item_id}/fact-check?background=true", headers=headers)
+    assert started.status_code == 200
+    assert started.json()["knowledge"]["fact_check"]["status"] == "running"
+
+    active = client.get("/api/fact-checks/active", headers=headers)
+    assert active.status_code == 200
+    rows = active.json()
+    assert len(rows) == 1
+    assert rows[0]["item_id"] == item_id
+    assert rows[0]["status"] == "running"

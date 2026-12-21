@@ -24,3 +24,7 @@ uv --directory services/api run uvicorn app.main:app --reload
 ## Project Skills
 - `.agents/skills/last30days/`: Fresh model, benchmark, and ecosystem research across recent sources.
 - `.agents/skills/hallmark/`: Anti-AI-slop UI design and auditing for `apps/web/`.
+- `.agents/skills/human-git/`: Atomic feature-layer commits (1-5 files, <=300 LOC, Conventional Commits <=72 chars).
+
+## Git Hygiene
+Run `python3 scripts/check_commit_size.py` before committing; split DB, API, UI, and tests into separate human-sized commits.

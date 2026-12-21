@@ -2,6 +2,7 @@
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
+import { goto } from '$app/navigation';
 	import {
 		LayoutGrid,
 		FolderKanban,
@@ -11,9 +12,12 @@
 		Palette,
 		WifiOff,
 		RefreshCw,
-		Loader2
+		Loader2,
+		ShieldCheck,
+		X
 	} from 'lucide-svelte';
-	import { api, setAuthToken, type ItemSummary, type UserProfile } from '$lib/api';
+	import { api, setAuthToken, type ActiveFactCheck, type ItemSummary, type UserProfile } from '$lib/api';
+	import { toastStore, pushToast } from '$lib/toast.svelte';
 	import { flushOfflineCaptures, getPendingCaptures } from '$lib/offlineQueue';
 	import CaptureModal from '$lib/components/CaptureModal.svelte';
 	import KeptLogo from '$lib/components/KeptLogo.svelte';
@@ -44,6 +48,13 @@
 	let activeItems = $state<ItemSummary[]>([]);
 	let wasActive = false;
 	let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+	// Background fact-checker tracker + live elapsed timer
+	let activeFactChecks = $state<ActiveFactCheck[]>([]);
+	let prevFactCheckMap = new Map<string, string>();
+	let fcPollTimer: ReturnType<typeof setInterval> | null = null;
+	let nowMs = $state(Date.now());
+	let tickTimer: ReturnType<typeof setInterval> | null = null;
 
 	const currentTheme = $derived(THEMES[themeIndex]);
 
@@ -118,6 +129,65 @@
 		}
 	}
 
+	function formatElapsed(startedAt?: string | null): string {
+		if (!startedAt) return '0:00';
+		const diffSec = Math.max(0, Math.floor((nowMs - Date.parse(startedAt)) / 1000));
+		const m = Math.floor(diffSec / 60);
+		const s = diffSec % 60;
+		return `${m}:${s.toString().padStart(2, '0')}`;
+	}
+
+	async function pollFactChecks() {
+		if (!currentUser) return;
+		try {
+			const list = await api.activeFactChecks();
+			const nextIds = new Set(list.map((x) => x.item_id));
+			for (const [id, title] of prevFactCheckMap.entries()) {
+				if (!nextIds.has(id)) {
+					window.dispatchEvent(new CustomEvent('kept:fact-check-done', { detail: { itemId: id } }));
+					pushToast({
+						message: `Fact check ready: ${title}`,
+						tone: 'accent',
+						actionLabel: 'View',
+						actionHref: `/items/${id}`
+					});
+				}
+			}
+			prevFactCheckMap = new Map(list.map((x) => [x.item_id, x.title]));
+			activeFactChecks = list;
+			if (list.length === 0) {
+				if (fcPollTimer) {
+					clearInterval(fcPollTimer);
+					fcPollTimer = null;
+				}
+				if (tickTimer) {
+					clearInterval(tickTimer);
+					tickTimer = null;
+				}
+			} else if (!tickTimer) {
+				nowMs = Date.now();
+				tickTimer = setInterval(() => {
+					nowMs = Date.now();
+				}, 1000);
+			}
+		} catch {
+			// Ignore transient poll errors
+		}
+	}
+
+	function startFactCheckPolling() {
+		pollFactChecks();
+		if (!fcPollTimer) {
+			fcPollTimer = setInterval(pollFactChecks, 1500);
+		}
+		if (!tickTimer) {
+			nowMs = Date.now();
+			tickTimer = setInterval(() => {
+				nowMs = Date.now();
+			}, 1000);
+		}
+	}
+
 	async function checkConnectivityAndFlush() {
 		pendingCount = getPendingCaptures().length;
 		try {
@@ -143,6 +213,7 @@
 		initAuth().then(() => {
 			checkConnectivityAndFlush();
 			pollProcessing();
+			pollFactChecks();
 		});
 
 		const onOnline = () => checkConnectivityAndFlush();
@@ -153,20 +224,46 @@
 			showCapture = true;
 		};
 		const onProcessingStarted = () => startFastPolling();
+		const onFactCheckStarted = () => startFactCheckPolling();
 		const onLogout = () => {
 			setAuthToken(null);
 			currentUser = null;
 			initAuth();
+		};
+		const onKeydown = (e: KeyboardEvent) => {
+			if (e.metaKey || e.ctrlKey || e.altKey) return;
+			const target = e.target as HTMLElement | null;
+			const tag = target?.tagName?.toLowerCase();
+			if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+				if (e.key === 'Escape' && showCapture) showCapture = false;
+				return;
+			}
+			if (e.key === 'Escape' && showCapture) {
+				showCapture = false;
+			} else if (e.key === 'n' && currentUser && !showCapture) {
+				e.preventDefault();
+				showCapture = true;
+			} else if (e.key === '/' && currentUser && !showCapture) {
+				e.preventDefault();
+				if ($page.url.pathname !== '/') {
+					goto('/').then(() => window.dispatchEvent(new CustomEvent('kept:focus-search')));
+				} else {
+					window.dispatchEvent(new CustomEvent('kept:focus-search'));
+				}
+			}
 		};
 
 		window.addEventListener('online', onOnline);
 		window.addEventListener('offline', onOffline);
 		window.addEventListener('kept:open-capture', onOpenCapture);
 		window.addEventListener('kept:processing-started', onProcessingStarted);
+		window.addEventListener('kept:fact-check-started', onFactCheckStarted);
 		window.addEventListener('kept:logout', onLogout);
+		window.addEventListener('keydown', onKeydown);
 		const slowTimer = setInterval(() => {
 			checkConnectivityAndFlush();
 			pollProcessing();
+			pollFactChecks();
 		}, 15000);
 
 		return () => {
@@ -174,9 +271,13 @@
 			window.removeEventListener('offline', onOffline);
 			window.removeEventListener('kept:open-capture', onOpenCapture);
 			window.removeEventListener('kept:processing-started', onProcessingStarted);
+			window.removeEventListener('kept:fact-check-started', onFactCheckStarted);
 			window.removeEventListener('kept:logout', onLogout);
+			window.removeEventListener('keydown', onKeydown);
 			clearInterval(slowTimer);
 			if (pollTimer) clearInterval(pollTimer);
+			if (fcPollTimer) clearInterval(fcPollTimer);
+			if (tickTimer) clearInterval(tickTimer);
 		};
 	});
 
@@ -191,7 +292,62 @@
 				<KeptLogo size={28} />
 			</a>
 
-			{#if currentUser}
+			{#if currentUser && activeFactChecks.length > 0}
+		{@const leadFc = activeFactChecks[0]}
+		<a
+			href="/items/{leadFc.item_id}"
+			class="fixed bottom-20 md:bottom-4 left-4 z-40 glass-bar border rounded-full px-3.5 py-2 flex items-center gap-2 text-xs"
+			style="border-color: var(--border); box-shadow: var(--card-shadow-hover); color: var(--text-ink); text-decoration: none;"
+		>
+			<ShieldCheck size={14} class="animate-pulse shrink-0" style="color: var(--accent);" />
+			<span class="truncate max-w-[160px] font-medium">
+				{#if leadFc.total_claims > 0}
+					Checking {leadFc.completed_claims}/{leadFc.total_claims}
+				{:else}
+					Extracting claims
+				{/if}
+			</span>
+			<span style="color: var(--text-muted);">{formatElapsed(leadFc.started_at)}</span>
+		</a>
+	{/if}
+
+	{#if toastStore.items.length > 0}
+		<div class="fixed bottom-20 md:bottom-4 right-4 z-50 flex flex-col gap-2 max-w-xs w-full pointer-events-none">
+			{#each toastStore.items as t (t.id)}
+				<div
+					class="pointer-events-auto glass-bar border rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+					style="
+						border-color: var(--border);
+						box-shadow: var(--card-shadow-hover);
+						color: var(--text-ink);
+					"
+				>
+					<span class="truncate">{t.message}</span>
+					<div class="flex items-center gap-2 shrink-0">
+						{#if t.actionHref && t.actionLabel}
+							<a
+								href={t.actionHref}
+								class="font-semibold underline"
+								style="color: {t.tone === 'danger' ? 'var(--danger)' : t.tone === 'warning' ? 'var(--warning)' : 'var(--accent)'};"
+							>
+								{t.actionLabel}
+							</a>
+						{/if}
+						<button
+							type="button"
+							class="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+							onclick={() => toastStore.dismiss(t.id)}
+							aria-label="Dismiss notification"
+						>
+							<X size={13} />
+						</button>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	{#if currentUser}
 				<nav
 					class="hidden md:flex items-center gap-1 p-1 rounded-full"
 					style="background-color: var(--bg-subtle);"
@@ -234,7 +390,62 @@
 					<span>{currentTheme.label}</span>
 				</button>
 
-				{#if currentUser}
+				{#if currentUser && activeFactChecks.length > 0}
+		{@const leadFc = activeFactChecks[0]}
+		<a
+			href="/items/{leadFc.item_id}"
+			class="fixed bottom-20 md:bottom-4 left-4 z-40 glass-bar border rounded-full px-3.5 py-2 flex items-center gap-2 text-xs"
+			style="border-color: var(--border); box-shadow: var(--card-shadow-hover); color: var(--text-ink); text-decoration: none;"
+		>
+			<ShieldCheck size={14} class="animate-pulse shrink-0" style="color: var(--accent);" />
+			<span class="truncate max-w-[160px] font-medium">
+				{#if leadFc.total_claims > 0}
+					Checking {leadFc.completed_claims}/{leadFc.total_claims}
+				{:else}
+					Extracting claims
+				{/if}
+			</span>
+			<span style="color: var(--text-muted);">{formatElapsed(leadFc.started_at)}</span>
+		</a>
+	{/if}
+
+	{#if toastStore.items.length > 0}
+		<div class="fixed bottom-20 md:bottom-4 right-4 z-50 flex flex-col gap-2 max-w-xs w-full pointer-events-none">
+			{#each toastStore.items as t (t.id)}
+				<div
+					class="pointer-events-auto glass-bar border rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+					style="
+						border-color: var(--border);
+						box-shadow: var(--card-shadow-hover);
+						color: var(--text-ink);
+					"
+				>
+					<span class="truncate">{t.message}</span>
+					<div class="flex items-center gap-2 shrink-0">
+						{#if t.actionHref && t.actionLabel}
+							<a
+								href={t.actionHref}
+								class="font-semibold underline"
+								style="color: {t.tone === 'danger' ? 'var(--danger)' : t.tone === 'warning' ? 'var(--warning)' : 'var(--accent)'};"
+							>
+								{t.actionLabel}
+							</a>
+						{/if}
+						<button
+							type="button"
+							class="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+							onclick={() => toastStore.dismiss(t.id)}
+							aria-label="Dismiss notification"
+						>
+							<X size={13} />
+						</button>
+					</div>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	{#if currentUser}
 					<a
 						href="/settings"
 						class="p-2 rounded-full border inline-flex items-center justify-center"
@@ -331,6 +542,61 @@
 					<span>+{activeItems.length - 1} in queue</span>
 				{/if}
 			</div>
+		</div>
+	{/if}
+
+	{#if currentUser && activeFactChecks.length > 0}
+		{@const leadFc = activeFactChecks[0]}
+		<a
+			href="/items/{leadFc.item_id}"
+			class="fixed bottom-20 md:bottom-4 left-4 z-40 glass-bar border rounded-full px-3.5 py-2 flex items-center gap-2 text-xs"
+			style="border-color: var(--border); box-shadow: var(--card-shadow-hover); color: var(--text-ink); text-decoration: none;"
+		>
+			<ShieldCheck size={14} class="animate-pulse shrink-0" style="color: var(--accent);" />
+			<span class="truncate max-w-[160px] font-medium">
+				{#if leadFc.total_claims > 0}
+					Checking {leadFc.completed_claims}/{leadFc.total_claims}
+				{:else}
+					Extracting claims
+				{/if}
+			</span>
+			<span style="color: var(--text-muted);">{formatElapsed(leadFc.started_at)}</span>
+		</a>
+	{/if}
+
+	{#if toastStore.items.length > 0}
+		<div class="fixed bottom-20 md:bottom-4 right-4 z-50 flex flex-col gap-2 max-w-xs w-full pointer-events-none">
+			{#each toastStore.items as t (t.id)}
+				<div
+					class="pointer-events-auto glass-bar border rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+					style="
+						border-color: var(--border);
+						box-shadow: var(--card-shadow-hover);
+						color: var(--text-ink);
+					"
+				>
+					<span class="truncate">{t.message}</span>
+					<div class="flex items-center gap-2 shrink-0">
+						{#if t.actionHref && t.actionLabel}
+							<a
+								href={t.actionHref}
+								class="font-semibold underline"
+								style="color: {t.tone === 'danger' ? 'var(--danger)' : t.tone === 'warning' ? 'var(--warning)' : 'var(--accent)'};"
+							>
+								{t.actionLabel}
+							</a>
+						{/if}
+						<button
+							type="button"
+							class="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+							onclick={() => toastStore.dismiss(t.id)}
+							aria-label="Dismiss notification"
+						>
+							<X size={13} />
+						</button>
+					</div>
+				</div>
+			{/each}
 		</div>
 	{/if}
 

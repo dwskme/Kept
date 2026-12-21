@@ -32,6 +32,7 @@ from app.schemas.api import (
     AssetOut,
     CaptureItemIn,
     CaptureItemResult,
+    FactCheckReport,
     ItemDetailOut,
     ItemSummaryOut,
     ItemUpdateIn,
@@ -40,6 +41,7 @@ from app.schemas.api import (
     TranscriptManualIn,
 )
 from app.services.ai_provider import MockAIProvider
+from app.services.fact_checker import recheck_claim_for_item, run_fact_check_for_item
 from app.services.serializers import serialize_item_detail, serialize_item_summary
 from app.services.url_utils import normalize_url
 
@@ -692,3 +694,64 @@ def get_asset_file(
     if not path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset file missing on disk")
     return FileResponse(path, media_type=asset.mime_type)
+
+
+@router.post("/items/{item_id}/fact-check", response_model=ItemDetailOut)
+def fact_check_item(
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ItemDetailOut:
+    item = (
+        db.query(Item)
+        .options(joinedload(Item.knowledge), joinedload(Item.transcript))
+        .filter(Item.id == item_id, Item.owner_id == current_user.id)
+        .first()
+    )
+    if not item:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
+
+    if not item.knowledge:
+        item.knowledge = KnowledgeCapsule(
+            item_id=item.id,
+            title=item.original_title or item.original_url or "Untitled Note",
+        )
+        db.add(item.knowledge)
+        db.flush()
+
+    report = run_fact_check_for_item(db, item)
+    item.knowledge.fact_checks_json = report.model_dump_json()
+    db.commit()
+    db.refresh(item)
+    return serialize_item_detail(db, item)
+
+
+@router.post("/items/{item_id}/fact-check/{claim_id}/recheck", response_model=ItemDetailOut)
+def recheck_fact_claim(
+    item_id: str,
+    claim_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ItemDetailOut:
+    item = (
+        db.query(Item)
+        .options(joinedload(Item.knowledge), joinedload(Item.transcript))
+        .filter(Item.id == item_id, Item.owner_id == current_user.id)
+        .first()
+    )
+    if not item or not item.knowledge:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item or knowledge not found")
+
+    try:
+        existing = FactCheckReport.model_validate_json(item.knowledge.fact_checks_json or "{}")
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No fact-check report found")
+
+    if not any(c.id == claim_id for c in existing.claims):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Claim not found")
+
+    updated = recheck_claim_for_item(db, item, existing, claim_id)
+    item.knowledge.fact_checks_json = updated.model_dump_json()
+    db.commit()
+    db.refresh(item)
+    return serialize_item_detail(db, item)

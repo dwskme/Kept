@@ -74,12 +74,26 @@ export interface FactCheckClaim {
 }
 
 export interface FactCheckReport {
-	status: 'idle' | 'completed' | 'no_claims' | 'ai_offline' | 'error';
+	status: 'idle' | 'running' | 'completed' | 'no_claims' | 'ai_offline' | 'error';
+	stage?: string;
+	completed_claims?: number;
+	total_claims?: number;
+	started_at?: string | null;
 	summary_counts: Record<string, number>;
 	claims: FactCheckClaim[];
 	checked_at?: string | null;
 	model_used?: string | null;
 	note: string;
+}
+
+export interface ActiveFactCheck {
+	item_id: string;
+	title: string;
+	status: string;
+	stage: string;
+	completed_claims: number;
+	total_claims: number;
+	started_at?: string | null;
 }
 
 export interface ItemLink {
@@ -404,6 +418,7 @@ export const api = {
 	processItem: (id: string) => request<ProcessingJob>(`/api/items/${id}/process`, { method: 'POST' }),
 	factCheckItem: (id: string) =>
 		request<ItemDetail>(`/api/items/${id}/fact-check`, { method: 'POST' }),
+	activeFactChecks: () => request<ActiveFactCheck[]>('/api/fact-checks/active'),
 	recheckFactClaim: (id: string, claimId: string) =>
 		request<ItemDetail>(`/api/items/${id}/fact-check/${claimId}/recheck`, { method: 'POST' }),
 	listCategories: () => request<{ categories: CategoryBucket[] }>('/api/categories'),

@@ -9,6 +9,7 @@
 		Trash2
 	} from 'lucide-svelte';
 	import { api, withAuthToken, type CategoryBucket, type ItemSummary } from '$lib/api';
+	import { pushToast } from '$lib/toast.svelte';
 
 	let items = $state<ItemSummary[]>([]);
 	let categories = $state<CategoryBucket[]>([]);
@@ -20,11 +21,29 @@
 	let selectedUserStatus = $state('');
 	let showFilters = $state(false);
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+	let searchInputEl = $state<HTMLInputElement | null>(null);
+	const LIBRARY_STATE_KEY = 'kept_library_state';
+
+	function saveLibraryState() {
+		if (typeof sessionStorage === 'undefined') return;
+		sessionStorage.setItem(
+			LIBRARY_STATE_KEY,
+			JSON.stringify({
+				searchQuery,
+				selectedCategory,
+				selectedSubcategory,
+				selectedPlatform,
+				selectedUserStatus,
+				scrollY: typeof window !== 'undefined' ? window.scrollY : 0
+			})
+		);
+	}
 
 	const shimmerHeights = ['h-56', 'h-72', 'h-48', 'h-64', 'h-60', 'h-72', 'h-52', 'h-64'];
 
 	async function loadLibrary(silent = false) {
 		if (!silent) loading = true;
+		saveLibraryState();
 		try {
 			const [list, cats] = await Promise.all([
 				api.listItems({
@@ -65,6 +84,7 @@
 		e.stopPropagation();
 		await api.processItem(itemId);
 		window.dispatchEvent(new CustomEvent('kept:processing-started'));
+		pushToast({ message: 'Queued for reprocessing' });
 		await loadLibrary(true);
 	}
 
@@ -74,13 +94,48 @@
 		if (!confirm('Delete this item from Kept?')) return;
 		await api.deleteItem(itemId);
 		items = items.filter((i) => i.id !== itemId);
+		pushToast({ message: 'Item deleted' });
 	}
 
 	onMount(() => {
-		loadLibrary();
+		let restoreY = 0;
+		if (typeof sessionStorage !== 'undefined') {
+			try {
+				const raw = sessionStorage.getItem(LIBRARY_STATE_KEY);
+				if (raw) {
+					const st = JSON.parse(raw);
+					searchQuery = st.searchQuery ?? '';
+					selectedCategory = st.selectedCategory ?? '';
+					selectedSubcategory = st.selectedSubcategory ?? '';
+					selectedPlatform = st.selectedPlatform ?? '';
+					selectedUserStatus = st.selectedUserStatus ?? '';
+					restoreY = Number(st.scrollY) || 0;
+				}
+			} catch {
+				// Ignore malformed session state
+			}
+		}
+
+		loadLibrary().then(() => {
+			if (restoreY > 0) {
+				requestAnimationFrame(() => window.scrollTo(0, restoreY));
+			}
+		});
+
 		const onRefresh = () => loadLibrary(true);
+		const onScroll = () => saveLibraryState();
+		const onFocusSearch = () => {
+			requestAnimationFrame(() => searchInputEl?.focus());
+		};
 		window.addEventListener('kept:refresh', onRefresh);
-		return () => window.removeEventListener('kept:refresh', onRefresh);
+		window.addEventListener('scroll', onScroll, { passive: true });
+		window.addEventListener('kept:focus-search', onFocusSearch);
+		return () => {
+			saveLibraryState();
+			window.removeEventListener('kept:refresh', onRefresh);
+			window.removeEventListener('scroll', onScroll);
+			window.removeEventListener('kept:focus-search', onFocusSearch);
+		};
 	});
 
 	const activeBucket = $derived(categories.find((c) => c.name === selectedCategory));
@@ -95,10 +150,11 @@
 		>
 			<Search size={16} class="shrink-0 mr-2.5" style="color: var(--text-muted);" />
 			<input
+				bind:this={searchInputEl}
 				type="search"
 				bind:value={searchQuery}
 				oninput={onSearchInput}
-				placeholder="Search recipes, football drills, notes..."
+				placeholder="Search recipes, football drills, notes... (/)"
 				class="w-full bg-transparent text-sm outline-none border-none"
 				style="color: var(--text-ink);"
 			/>

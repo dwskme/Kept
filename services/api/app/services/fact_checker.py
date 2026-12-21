@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -221,16 +223,24 @@ def _compute_summary_counts(claims: list[FactCheckClaim]) -> dict[str, int]:
     return counts
 
 
-def run_fact_check_for_item(db, item: Item) -> FactCheckReport:
+def run_fact_check_for_item(
+    db,
+    item: Item,
+    on_progress: Callable[[FactCheckReport], None] | None = None,
+    started_at: str | None = None,
+) -> FactCheckReport:
     cfg = get_effective_ai_config(db)
     category = (item.knowledge.category if item.knowledge else "misc").lower()
     model_used = f"{cfg.get('ai_provider')}:{cfg.get('ai_model')}"
+    started = started_at or _now_iso()
 
     try:
         claims_text = extract_checkable_claims(item, cfg)
     except AIOfflineError:
         return FactCheckReport(
             status="ai_offline",
+            stage="done",
+            started_at=started,
             summary_counts={},
             claims=[],
             checked_at=_now_iso(),
@@ -241,6 +251,8 @@ def run_fact_check_for_item(db, item: Item) -> FactCheckReport:
     if not claims_text:
         return FactCheckReport(
             status="no_claims",
+            stage="done",
+            started_at=started,
             summary_counts={},
             claims=[],
             checked_at=_now_iso(),
@@ -248,21 +260,91 @@ def run_fact_check_for_item(db, item: Item) -> FactCheckReport:
             note="No objective, verifiable factual claims were found in this post.",
         )
 
+    batch = claims_text[:5]
+    total = len(batch)
+    if on_progress:
+        on_progress(
+            FactCheckReport(
+                status="running",
+                stage="verifying",
+                completed_claims=0,
+                total_claims=total,
+                started_at=started,
+                summary_counts={},
+                claims=[],
+                model_used=model_used,
+            )
+        )
+
     results: list[FactCheckClaim] = []
     any_offline = False
-    for text in claims_text[:5]:
+    for idx, text in enumerate(batch):
         claim_obj, was_offline = verify_single_claim(text, category, cfg)
         results.append(claim_obj)
         any_offline = any_offline or was_offline
+        if on_progress and idx + 1 < total:
+            on_progress(
+                FactCheckReport(
+                    status="running",
+                    stage="verifying",
+                    completed_claims=idx + 1,
+                    total_claims=total,
+                    started_at=started,
+                    summary_counts=_compute_summary_counts(results),
+                    claims=list(results),
+                    model_used=model_used,
+                )
+            )
 
     return FactCheckReport(
         status="ai_offline" if any_offline else "completed",
+        stage="done",
+        completed_claims=total,
+        total_claims=total,
+        started_at=started,
         summary_counts=_compute_summary_counts(results),
         claims=results,
         checked_at=_now_iso(),
         model_used=model_used,
         note="Local AI is offline — showing retrieved sources." if any_offline else "",
     )
+
+
+def start_fact_check_background(item_id: str, session_factory, started_at: str) -> None:
+    """Run fact-checking in a daemon thread so navigating away never aborts it."""
+
+    def _worker() -> None:
+        db = session_factory()
+        try:
+            item = db.get(Item, item_id)
+            if not item or not item.knowledge:
+                return
+
+            def _persist(report: FactCheckReport) -> None:
+                item.knowledge.fact_checks_json = report.model_dump_json()
+                db.commit()
+
+            final = run_fact_check_for_item(db, item, on_progress=_persist, started_at=started_at)
+            _persist(final)
+        except Exception as exc:
+            try:
+                item = db.get(Item, item_id)
+                if item and item.knowledge:
+                    err_report = FactCheckReport(
+                        status="error",
+                        stage="done",
+                        started_at=started_at,
+                        checked_at=_now_iso(),
+                        note=str(exc)[:200],
+                    )
+                    item.knowledge.fact_checks_json = err_report.model_dump_json()
+                    db.commit()
+            except Exception:
+                pass
+        finally:
+            db.close()
+
+    threading.Thread(target=_worker, daemon=True, name=f"fact-check-{item_id[:8]}").start()
 
 
 def recheck_claim_for_item(db, item: Item, existing_report: FactCheckReport, claim_id: str) -> FactCheckReport:

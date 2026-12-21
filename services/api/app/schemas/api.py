@@ -81,12 +81,26 @@ class FactCheckClaim(BaseModel):
 
 
 class FactCheckReport(BaseModel):
-    status: Literal["idle", "completed", "no_claims", "ai_offline", "error"] = "idle"
+    status: Literal["idle", "running", "completed", "no_claims", "ai_offline", "error"] = "idle"
+    stage: str = ""
+    completed_claims: int = 0
+    total_claims: int = 0
+    started_at: str | None = None
     summary_counts: dict[str, int] = Field(default_factory=dict)
     claims: list[FactCheckClaim] = Field(default_factory=list)
     checked_at: str | None = None
     model_used: str | None = None
     note: str = ""
+
+
+class ActiveFactCheckOut(BaseModel):
+    item_id: str
+    title: str
+    status: str
+    stage: str = ""
+    completed_claims: int = 0
+    total_claims: int = 0
+    started_at: str | None = None
 
 
 class KnowledgeCapsuleOut(BaseModel):

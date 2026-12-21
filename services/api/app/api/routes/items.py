@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, sessionmaker
 
 from app.core.auth import get_current_user
 from app.core.config import settings
@@ -29,6 +29,7 @@ from app.models.entities import (
     User,
 )
 from app.schemas.api import (
+    ActiveFactCheckOut,
     AssetOut,
     CaptureItemIn,
     CaptureItemResult,
@@ -41,7 +42,12 @@ from app.schemas.api import (
     TranscriptManualIn,
 )
 from app.services.ai_provider import MockAIProvider
-from app.services.fact_checker import recheck_claim_for_item, run_fact_check_for_item
+from app.services.fact_checker import (
+    _now_iso,
+    recheck_claim_for_item,
+    run_fact_check_for_item,
+    start_fact_check_background,
+)
 from app.services.serializers import serialize_item_detail, serialize_item_summary
 from app.services.url_utils import normalize_url
 
@@ -699,6 +705,7 @@ def get_asset_file(
 @router.post("/items/{item_id}/fact-check", response_model=ItemDetailOut)
 def fact_check_item(
     item_id: str,
+    background: bool = Query(True),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ItemDetailOut:
@@ -719,11 +726,65 @@ def fact_check_item(
         db.add(item.knowledge)
         db.flush()
 
+    if background and settings.app_env != "test":
+        started = _now_iso()
+        running = FactCheckReport(
+            status="running",
+            stage="extracting",
+            completed_claims=0,
+            total_claims=0,
+            started_at=started,
+        )
+        item.knowledge.fact_checks_json = running.model_dump_json()
+        db.commit()
+        db.refresh(item)
+        session_factory = sessionmaker(bind=db.get_bind(), autoflush=False, autocommit=False, future=True)
+        start_fact_check_background(item.id, session_factory, started)
+        return serialize_item_detail(db, item)
+
     report = run_fact_check_for_item(db, item)
     item.knowledge.fact_checks_json = report.model_dump_json()
     db.commit()
     db.refresh(item)
     return serialize_item_detail(db, item)
+
+
+@router.get("/fact-checks/active", response_model=list[ActiveFactCheckOut])
+def list_active_fact_checks(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ActiveFactCheckOut]:
+    rows = (
+        db.query(Item)
+        .join(KnowledgeCapsule, KnowledgeCapsule.item_id == Item.id)
+        .filter(
+            Item.owner_id == current_user.id,
+            KnowledgeCapsule.fact_checks_json.contains('"running"'),
+        )
+        .all()
+    )
+    active: list[ActiveFactCheckOut] = []
+    for it in rows:
+        if not it.knowledge:
+            continue
+        try:
+            rep = FactCheckReport.model_validate_json(it.knowledge.fact_checks_json or "{}")
+        except Exception:
+            continue
+        if rep.status != "running":
+            continue
+        active.append(
+            ActiveFactCheckOut(
+                item_id=it.id,
+                title=it.knowledge.title or it.original_title or "Saved post",
+                status=rep.status,
+                stage=rep.stage,
+                completed_claims=rep.completed_claims,
+                total_claims=rep.total_claims,
+                started_at=rep.started_at,
+            )
+        )
+    return active
 
 
 @router.post("/items/{item_id}/fact-check/{claim_id}/recheck", response_model=ItemDetailOut)

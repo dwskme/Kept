@@ -187,6 +187,7 @@ class KnowledgeCapsule(Base):
     missing_info_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     suggested_actions_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     category_fields_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    fact_checks_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
 
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     model_used: Mapped[str | None] = mapped_column(String(128), nullable=True)

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.models.entities import Item, ItemLink
 from app.schemas.api import (
     AssetOut,
+    FactCheckReport,
     ItemDetailOut,
     ItemLinkOut,
     ItemSummaryOut,
@@ -153,6 +154,13 @@ def serialize_item_detail(db: Session, item: Item) -> ItemDetailOut:
                 cat_fields = {}
         except json.JSONDecodeError:
             cat_fields = {}
+        fact_check_out: FactCheckReport | None = None
+        try:
+            raw_fc = json.loads(getattr(k, "fact_checks_json", "{}") or "{}")
+            if isinstance(raw_fc, dict) and raw_fc.get("status"):
+                fact_check_out = FactCheckReport.model_validate(raw_fc)
+        except Exception:
+            fact_check_out = None
         knowledge_out = KnowledgeCapsuleOut(
             id=k.id,
             category=k.category,
@@ -166,6 +174,7 @@ def serialize_item_detail(db: Session, item: Item) -> ItemDetailOut:
             missing_info=_parse_entries(k.missing_info_json),
             suggested_actions=_parse_entries(k.suggested_actions_json),
             category_fields=cat_fields,
+            fact_check=fact_check_out,
             confidence=k.confidence,
             model_used=k.model_used,
             version=k.version,

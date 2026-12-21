@@ -60,6 +60,35 @@ class TranscriptOut(BaseModel):
     updated_at: datetime
 
 
+class FactCheckSource(BaseModel):
+    title: str
+    url: str
+    domain: str
+    source_type: Literal["web", "wikipedia", "pubmed", "crossref"] = "web"
+    snippet: str = ""
+
+
+class FactCheckClaim(BaseModel):
+    id: str
+    claim: str
+    verdict: Literal["supported", "disputed", "contradicted", "insufficient_evidence"] = (
+        "insufficient_evidence"
+    )
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    explanation: str = ""
+    sources: list[FactCheckSource] = Field(default_factory=list)
+    checked_at: str = ""
+
+
+class FactCheckReport(BaseModel):
+    status: Literal["idle", "completed", "no_claims", "ai_offline", "error"] = "idle"
+    summary_counts: dict[str, int] = Field(default_factory=dict)
+    claims: list[FactCheckClaim] = Field(default_factory=list)
+    checked_at: str | None = None
+    model_used: str | None = None
+    note: str = ""
+
+
 class KnowledgeCapsuleOut(BaseModel):
     id: str
     category: str
@@ -73,6 +102,7 @@ class KnowledgeCapsuleOut(BaseModel):
     missing_info: list[ProvenanceEntry] = Field(default_factory=list)
     suggested_actions: list[ProvenanceEntry] = Field(default_factory=list)
     category_fields: dict[str, Any] = Field(default_factory=dict)
+    fact_check: FactCheckReport | None = None
     confidence: float | None = None
     model_used: str | None = None
     version: int = 1

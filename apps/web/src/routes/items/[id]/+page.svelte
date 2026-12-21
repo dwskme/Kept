@@ -19,9 +19,12 @@
 		AlertTriangle,
 		ShieldCheck,
 		ChevronDown,
-		ChevronUp
+		ChevronUp,
+		Copy,
+		Check
 	} from 'lucide-svelte';
 	import { api, withAuthToken, type Collection, type ItemDetail, type ItemSummary } from '$lib/api';
+	import { pushToast } from '$lib/toast.svelte';
 
 	let item = $state<ItemDetail | null>(null);
 	let related = $state<ItemSummary[]>([]);
@@ -36,6 +39,10 @@
 	let factChecking = $state(false);
 	let recheckingClaimId = $state<string | null>(null);
 	let factCheckExpanded = $state(false);
+	let copiedSummary = $state(false);
+	let noteSaveState = $state<'idle' | 'saving' | 'saved'>('idle');
+	let noteSaveTimer: ReturnType<typeof setTimeout> | null = null;
+	let fcNowMs = $state(Date.now());
 	let statusMsg = $state<string | null>(null);
 
 	// Inline quick tag & board editing
@@ -150,19 +157,37 @@
 		e.preventDefault();
 		if (!item || !newTagInput.trim()) return;
 		const clean = newTagInput.trim().toLowerCase().replace(/\s+/g, '_');
-		if (!item.tags.includes(clean)) {
-			const nextTags = [...item.tags, clean];
-			item = await api.updateItem(item.id, { tags: nextTags });
-			editTags = item.tags.join(', ');
-		}
 		newTagInput = '';
+		if (!item.tags.includes(clean)) {
+			const prevTags = [...item.tags];
+			const nextTags = [...prevTags, clean];
+			item = { ...item, tags: nextTags };
+			editTags = nextTags.join(', ');
+			try {
+				item = await api.updateItem(item.id, { tags: nextTags });
+				editTags = item.tags.join(', ');
+			} catch {
+				item = { ...item, tags: prevTags };
+				editTags = prevTags.join(', ');
+				pushToast({ message: 'Failed to add tag', tone: 'danger' });
+			}
+		}
 	}
 
 	async function removeInlineTag(tag: string) {
 		if (!item) return;
-		const nextTags = item.tags.filter((t) => t !== tag);
-		item = await api.updateItem(item.id, { tags: nextTags });
-		editTags = item.tags.join(', ');
+		const prevTags = [...item.tags];
+		const nextTags = prevTags.filter((t) => t !== tag);
+		item = { ...item, tags: nextTags };
+		editTags = nextTags.join(', ');
+		try {
+			item = await api.updateItem(item.id, { tags: nextTags });
+			editTags = item.tags.join(', ');
+		} catch {
+			item = { ...item, tags: prevTags };
+			editTags = prevTags.join(', ');
+			pushToast({ message: 'Failed to remove tag', tone: 'danger' });
+		}
 	}
 
 	async function assignBoard() {
@@ -178,15 +203,54 @@
 		await loadItem();
 	}
 
-	async function saveNotesOnly() {
+	async function saveNotesOnly(silent = false) {
 		if (!item) return;
 		saving = true;
-		statusMsg = null;
+		noteSaveState = 'saving';
 		try {
 			item = await api.updateItem(item.id, { personal_notes: editNotes });
-			statusMsg = 'Note saved.';
+			noteSaveState = 'saved';
+			if (!silent) pushToast({ message: 'Note saved.' });
+		} catch {
+			noteSaveState = 'idle';
+			pushToast({ message: 'Failed to save note', tone: 'danger' });
 		} finally {
 			saving = false;
+		}
+	}
+
+	function onNotesInput() {
+		noteSaveState = 'idle';
+		if (noteSaveTimer) clearTimeout(noteSaveTimer);
+		noteSaveTimer = setTimeout(() => {
+			if (item && editNotes !== (item.personal_notes || '')) {
+				saveNotesOnly(true);
+			}
+		}, 900);
+	}
+
+	async function copySummaryMarkdown() {
+		if (!item) return;
+		const lines: string[] = [`# ${item.knowledge?.title || item.title}`];
+		if (item.original_url) lines.push(`Source: ${item.original_url}`);
+		if (item.knowledge?.summary) lines.push('', item.knowledge.summary);
+		if (item.knowledge?.key_points?.length) {
+			lines.push('', '## Key Points', ...item.knowledge.key_points.map((p) => `- ${p.text}`));
+		}
+		if (item.knowledge?.fact_check?.claims?.length) {
+			lines.push(
+				'',
+				'## Fact Check',
+				...item.knowledge.fact_check.claims.map((c) => `- [${c.verdict.toUpperCase()}] ${c.claim}`)
+			);
+		}
+		try {
+			await navigator.clipboard.writeText(lines.join('\n'));
+			copiedSummary = true;
+			pushToast({ message: 'Summary copied to clipboard' });
+			setTimeout(() => (copiedSummary = false), 2000);
+		} catch {
+			pushToast({ message: 'Clipboard copy failed', tone: 'danger' });
 		}
 	}
 
@@ -229,14 +293,17 @@
 	}
 
 	async function handleFactCheck() {
-		if (!item || factChecking) return;
+		if (!item || factChecking || item.knowledge?.fact_check?.status === 'running') return;
 		factChecking = true;
 		statusMsg = null;
 		try {
 			item = await api.factCheckItem(item.id);
 			factCheckExpanded = true;
+			if (item.knowledge?.fact_check?.status === 'running') {
+				window.dispatchEvent(new CustomEvent('kept:fact-check-started'));
+			}
 		} catch (err) {
-			statusMsg = err instanceof Error ? err.message : 'Fact-check failed.';
+			pushToast({ message: err instanceof Error ? err.message : 'Fact-check failed.', tone: 'danger' });
 		} finally {
 			factChecking = false;
 		}
@@ -247,12 +314,48 @@
 		recheckingClaimId = claimId;
 		try {
 			item = await api.recheckFactClaim(item.id, claimId);
+			pushToast({ message: 'Claim re-checked' });
 		} catch (err) {
-			statusMsg = err instanceof Error ? err.message : 'Recheck failed.';
+			pushToast({ message: err instanceof Error ? err.message : 'Recheck failed.', tone: 'danger' });
 		} finally {
 			recheckingClaimId = null;
 		}
 	}
+
+	function formatFcElapsed(startedAt?: string | null): string {
+		if (!startedAt) return '0:00';
+		const sec = Math.max(0, Math.floor((fcNowMs - Date.parse(startedAt)) / 1000));
+		return `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, '0')}`;
+	}
+
+	const isFcRunning = $derived(factChecking || item?.knowledge?.fact_check?.status === 'running');
+
+	const fcButtonMeta = $derived.by(() => {
+		const fc = item?.knowledge?.fact_check;
+		if (factChecking || fc?.status === 'running') {
+			const countPart = fc?.total_claims ? ` ${fc.completed_claims ?? 0}/${fc.total_claims}` : '';
+			return {
+				label: `Checking${countPart} · ${formatFcElapsed(fc?.started_at)}`,
+				bg: 'var(--accent-soft)',
+				fg: 'var(--accent)',
+				border: 'var(--accent)'
+			};
+		}
+		if (!fc || fc.status === 'idle') {
+			return { label: 'Fact Check', bg: 'var(--bg-surface)', fg: 'var(--text-ink)', border: 'var(--border)' };
+		}
+		const c = fc.summary_counts || {};
+		if ((c.contradicted ?? 0) > 0) {
+			return { label: 'Recheck', bg: 'var(--danger-soft)', fg: 'var(--danger)', border: 'var(--danger)' };
+		}
+		if ((c.disputed ?? 0) > 0) {
+			return { label: 'Recheck', bg: 'var(--warning-soft)', fg: 'var(--warning)', border: 'var(--warning)' };
+		}
+		if ((c.supported ?? 0) > 0) {
+			return { label: 'Recheck', bg: 'var(--accent-soft)', fg: 'var(--accent)', border: 'var(--accent)' };
+		}
+		return { label: 'Recheck', bg: 'var(--bg-subtle)', fg: 'var(--text-muted)', border: 'var(--border)' };
+	});
 
 	function verdictStyle(verdict: string): { label: string; bg: string; fg: string } {
 		if (verdict === 'supported') return { label: 'Supported', bg: 'var(--accent-soft)', fg: 'var(--accent)' };
@@ -308,6 +411,41 @@
 		}
 	});
 
+	$effect(() => {
+		if (item?.knowledge?.fact_check?.status !== 'running') return;
+		fcNowMs = Date.now();
+		const tick = setInterval(() => {
+			fcNowMs = Date.now();
+		}, 1000);
+		const poller = setInterval(async () => {
+			if (!itemId) return;
+			try {
+				const fresh = await api.getItem(itemId);
+				item = fresh;
+				if (fresh.knowledge?.fact_check?.status !== 'running') {
+					factCheckExpanded = true;
+				}
+			} catch {
+				// Ignore transient poll errors
+			}
+		}, 1500);
+		return () => {
+			clearInterval(tick);
+			clearInterval(poller);
+		};
+	});
+
+	onMount(() => {
+		const onFcDone = (e: Event) => {
+			const detail = (e as CustomEvent<{ itemId?: string }>).detail;
+			if (detail?.itemId && detail.itemId === itemId) {
+				loadItem();
+			}
+		};
+		window.addEventListener('kept:fact-check-done', onFcDone);
+		return () => window.removeEventListener('kept:fact-check-done', onFcDone);
+	});
+
 	onMount(() => {
 		const onRefresh = () => loadItem();
 		window.addEventListener('kept:refresh', onRefresh);
@@ -361,12 +499,28 @@
 			<button
 				type="button"
 				class="btn-secondary inline-flex items-center gap-1.5 text-xs"
+				style="background-color: {fcButtonMeta.bg}; color: {fcButtonMeta.fg}; border-color: {fcButtonMeta.border};"
 				onclick={handleFactCheck}
-				disabled={factChecking}
+				disabled={isFcRunning}
 				title="Fact-check verifiable claims"
 			>
-				<ShieldCheck size={13} class={factChecking ? 'animate-pulse' : ''} />
-				<span>{factChecking ? 'Checking...' : 'Fact Check'}</span>
+				<ShieldCheck size={13} class={isFcRunning ? 'animate-pulse' : ''} />
+				<span>{fcButtonMeta.label}</span>
+			</button>
+
+			<button
+				type="button"
+				class="btn-secondary inline-flex items-center gap-1.5 text-xs"
+				onclick={copySummaryMarkdown}
+				title="Copy summary as Markdown"
+			>
+				{#if copiedSummary}
+					<Check size={13} style="color: var(--accent);" />
+					<span class="hidden sm:inline">Copied</span>
+				{:else}
+					<Copy size={13} />
+					<span class="hidden sm:inline">Copy</span>
+				{/if}
 			</button>
 
 			<button
@@ -559,8 +713,11 @@
 							<div class="flex flex-wrap items-center gap-2 text-xs min-w-0">
 								<ShieldCheck size={14} style="color: var(--accent);" class="shrink-0" />
 								<span class="font-semibold" style="color: var(--text-ink);">Fact Check</span>
-								{#if factChecking}
-									<span style="color: var(--text-muted);">Cross-checking sources...</span>
+								{#if isFcRunning}
+									{@const pct = fc?.total_claims ? Math.round(((fc.completed_claims ?? 0) / fc.total_claims) * 100) : 15}
+									<span style="color: var(--accent);">
+										{fc?.total_claims ? `Checking ${fc.completed_claims ?? 0}/${fc.total_claims}` : 'Extracting claims'} · {formatFcElapsed(fc?.started_at)}
+									</span>
 								{:else if fc?.status === 'no_claims'}
 									<span style="color: var(--text-muted);">No checkable factual claims found</span>
 								{:else if fc}
@@ -587,6 +744,13 @@
 								</span>
 							{/if}
 						</button>
+
+						{#if isFcRunning}
+							{@const pct = fc?.total_claims ? Math.max(12, Math.round(((fc.completed_claims ?? 0) / fc.total_claims) * 100)) : 18}
+							<div class="w-full h-1.5 rounded-full overflow-hidden" style="background-color: var(--bg-subtle);">
+								<div class="h-full rounded-full" style="width: {pct}%; background-color: var(--accent); transition: width 0.25s ease;"></div>
+							</div>
+						{/if}
 
 						{#if fc?.note && (factCheckExpanded || fc.claims.length === 0)}
 							<p class="text-xs" style="color: var(--text-muted);">{fc.note}</p>
@@ -709,12 +873,20 @@
 					<textarea
 						rows={2}
 						bind:value={editNotes}
-						placeholder="Add a personal note..."
+						oninput={onNotesInput}
+						placeholder="Add a personal note (auto-saves)..."
 						class="w-full px-3 py-2 rounded-xl border text-sm"
 						style="border-color: var(--border); background-color: var(--bg-canvas);"
 					></textarea>
-					<div class="flex justify-end">
-						<button type="button" class="btn-secondary text-xs inline-flex items-center gap-1.5" onclick={saveNotesOnly} disabled={saving}>
+					<div class="flex items-center justify-between">
+						<span class="text-[11px]" style="color: var(--text-muted);">
+							{#if noteSaveState === 'saving'}
+								Saving...
+							{:else if noteSaveState === 'saved'}
+								Saved
+							{/if}
+						</span>
+						<button type="button" class="btn-secondary text-xs inline-flex items-center gap-1.5" onclick={() => saveNotesOnly(false)} disabled={saving}>
 							<Save size={13} /> Save note
 						</button>
 					</div>
